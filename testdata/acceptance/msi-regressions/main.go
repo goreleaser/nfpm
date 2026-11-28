@@ -19,6 +19,31 @@ func main() {
 }
 
 func generate() error {
+	for version, value := range map[string]string{"1.0.0": "old", "2.0.0": "new"} {
+		info := nfpm.WithDefaults(&nfpm.Info{
+			Name: "NfpmMsiEnvironment", Version: version, Arch: "amd64", Vendor: "nFPM",
+			Overridables: nfpm.Overridables{
+				Contents: files.Contents{
+					// A system file sorting first: its component is permanent,
+					// so it must not own the variables.
+					{Source: "testdata/whatever.conf", Destination: "/Windows/nfpm-msi-environment.txt"},
+					{Source: filepath.Join("dist", "testapp.exe"), Destination: "/zzz/app.exe"},
+				},
+				MSI: nfpm.MSI{
+					FileVersions: map[string]string{"/zzz/app.exe": ""},
+					Environment: []nfpm.MSIEnvironment{
+						{Name: "PATH", Value: "[INSTALLFOLDER]", Mode: "append"},
+						{Name: "NFPM_MSI_SET", Value: value},
+						{Name: "NFPM_MSI_APPEND", Value: "added", Mode: "append"},
+						{Name: "NFPM_MSI_PREPEND", Value: "added", Mode: "prepend"},
+					},
+				},
+			},
+		})
+		if err := write("environment-"+value, info); err != nil {
+			return err
+		}
+	}
 	for _, fixture := range []struct {
 		file, product, version, override, arch, source string
 		allowSame                                      bool
@@ -46,18 +71,22 @@ func generate() error {
 				},
 			},
 		})
-		f, err := os.Create(filepath.Join("dist", fixture.file+".msi"))
-		if err != nil {
+		if err := write(fixture.file, info); err != nil {
 			return err
-		}
-		err = msi.Default.Package(info, f)
-		closeErr := f.Close()
-		if err != nil {
-			return fmt.Errorf("%s: %w", fixture.file, err)
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 	}
 	return nil
+}
+
+func write(name string, info *nfpm.Info) error {
+	f, err := os.Create(filepath.Join("dist", name+".msi"))
+	if err != nil {
+		return err
+	}
+	err = msi.Default.Package(info, f)
+	closeErr := f.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return closeErr
 }
