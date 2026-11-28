@@ -20,7 +20,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/ulikunitz/xz v0.5.17
-	go.digitalxero.dev/go-msi v0.5.5
+	go.digitalxero.dev/go-msi v0.6.0
 	go.digitalxero.dev/go-msix v1.0.1
 	go.digitalxero.dev/rpm v0.3.4
 	go.yaml.in/yaml/v3 v3.0.6
@@ -92,5 +92,3 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 )
-
-replace go.digitalxero.dev/go-msi => github.com/dihedron/go-msi v0.5.6-0.20261128164921-4e91206db48d
