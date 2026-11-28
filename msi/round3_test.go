@@ -41,6 +41,13 @@ func TestRound3InstallLocation(t *testing.T) {
 		component := rowWhere(t, tableRows(t, db, "Component"), "Component", saved["Component_"])
 		assert.Equal(t, attrRegistryKeyPath, component["Attributes"])
 		assert.Equal(t, saved["Registry"], component["KeyPath"])
+		// ICE80: a 32-bit component must not sit in a 64-bit folder, which
+		// INSTALLFOLDER is for a per-machine 64-bit package.
+		directory := "INSTALLFOLDER"
+		if !perUser {
+			directory = "TARGETDIR"
+		}
+		assert.Equal(t, directory, component["Directory_"])
 		assert.Contains(t, property(t, db, "SecureCustomProperties"), "INSTALLFOLDER")
 		assert.Contains(t, property(t, db, "SecureCustomProperties"), "NFPM_SAVED_INSTALLFOLDER")
 		ca := rowWhere(t, tableRows(t, db, "CustomAction"), "Action", "NfpmRestoreInstallFolder")
@@ -55,6 +62,17 @@ func TestRound3InstallLocation(t *testing.T) {
 			assert.Less(t, restore["Sequence"].(int16), rowWhere(t, rows, "Action", "CostInitialize")["Sequence"].(int16))
 		}
 	}
+}
+
+// A 32-bit package installs into the 32-bit Program Files folder, so the
+// install location component can stay there.
+func TestInstallLocationDirectory32Bit(t *testing.T) {
+	i := exampleInfo()
+	i.Arch = "386"
+	i.Contents = i.Contents[1:]
+	db := buildDB(t, i)
+	component := rowWhere(t, tableRows(t, db, "Component"), "Component", "NfpmInstallLocation")
+	assert.Equal(t, "INSTALLFOLDER", component["Directory_"])
 }
 
 func TestRound3MSIExpansion(t *testing.T) {
