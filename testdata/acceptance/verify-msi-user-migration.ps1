@@ -1,0 +1,88 @@
+# Run by verify-msi-user.ps1 as a standard user: upgrade packages with file key
+# paths to packages with HKCU key paths, then repair and uninstall them.
+param([Parameter(Mandatory)][string]$Fixture)
+$ErrorActionPreference = 'Stop'
+
+$upgradeCode = '{6C0D3A1E-2F4B-4C8D-9E71-5A0B8D2C4F16}'
+$longName = ('[' * 65) + '.exe'
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$shell = New-Object -ComObject WScript.Shell
+$startShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NfpmMigrate.lnk'
+$desktopShortcut = Join-Path $env:USERPROFILE 'Desktop\NfpmMigrateLong.lnk'
+$classKey = 'HKCU:\Software\Classes\.nfpmmigrate'
+$productKey = 'HKCU:\Software\NfpmMsiMigrate'
+
+function Invoke-Installer([string]$operation, [string]$name, [string]$step, [string]$properties = '') {
+    $package = Join-Path $Fixture "migrate-$name.msi"
+    $log = Join-Path $Fixture "migrate-$name-$step.log"
+    $arguments = "$operation `"$package`" $properties /qn /norestart /L*V `"$log`""
+    $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "$step of $name returned $($process.ExitCode)" }
+}
+
+function Get-Product {
+    $products = @($installer.RelatedProducts($upgradeCode))
+    if ($products.Count -ne 1) { throw "Expected one product, found $($products.Count)" }
+    return $products[0]
+}
+
+function Assert-Installed([string]$target) {
+    $executable = Join-Path $target 'testapp.exe'
+    if ((& $executable).Trim() -ne 'nfpm-msi-v2-test-ok') { throw 'Wrong payload after the upgrade' }
+    foreach ($case in @(
+        @{ Link = $startShortcut; File = $executable },
+        @{ Link = $desktopShortcut; File = (Join-Path $target "long\$longName") }
+    )) {
+        if (-not (Test-Path -LiteralPath $case.File)) { throw "$($case.File) is missing" }
+        $resolved = $shell.CreateShortcut($case.Link).TargetPath
+        if ($resolved -ne $case.File) { throw "$($case.Link) points at '$resolved', not '$($case.File)'" }
+    }
+    if ((Get-ItemProperty $productKey).Installed -ne '1') { throw 'HKCU value is missing' }
+    if ((Get-ItemProperty -LiteralPath $classKey).Marker -ne '1') { throw 'HKCR value is missing' }
+}
+
+foreach ($arch in @('amd64', '386')) {
+    $target = Join-Path $env:LOCALAPPDATA "nfpm migrate $arch"
+    Invoke-Installer '/i' "old-$arch" 'install' "INSTALLFOLDER=`"$target`""
+    $oldProduct = Get-Product
+    # the saved folder is used again: it is not repeated
+    Invoke-Installer '/i' "new-$arch" 'upgrade'
+    $product = Get-Product
+    if ($product -eq $oldProduct) { throw 'The major upgrade kept the old ProductCode' }
+    Assert-Installed $target
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\NfpmMsiMigrate')) { throw 'The upgrade used the default folder' }
+
+    $database = $installer.OpenDatabase((Join-Path $Fixture "migrate-new-$arch.msi"), 0)
+    $view = $database.OpenView('SELECT `ComponentId` FROM `Component`')
+    $view.Execute()
+    $components = 0
+    while ($record = $view.Fetch()) {
+        $keyPath = $installer.ComponentPath($product, $record.StringData(1))
+        # 01: is HKCU, 21: its 64-bit view
+        if ($keyPath -notmatch '^[02]1:') { throw "Component is registered at '$keyPath', not under HKCU" }
+        $components++
+    }
+    $view.Close()
+    if ($components -lt 110) { throw "Only $components components were checked" }
+
+    Remove-Item (Join-Path $target 'testapp.exe')
+    Invoke-Installer '/fa' "new-$arch" 'repair'
+    Assert-Installed $target
+
+    $kept = Join-Path $target 'many\d007\sub\user.txt'
+    Set-Content $kept 'mine'
+    Invoke-Installer '/x' "new-$arch" 'remove'
+    if (@($installer.RelatedProducts($upgradeCode)).Count -ne 0) { throw 'The product remains registered' }
+    foreach ($path in @($startShortcut, $desktopShortcut, $classKey)) {
+        if (Test-Path -LiteralPath $path) { throw "$path remains after uninstall" }
+    }
+    if (Get-ItemProperty $productKey -Name Installed -ErrorAction SilentlyContinue) { throw 'HKCU value remains' }
+    $components = "HKCU:\Software\nFPM\MSI\$upgradeCode\$arch\Components"
+    if ((Test-Path $components) -and (Get-Item $components).ValueCount -ne 0) { throw 'Key path values remain' }
+    # only the file of the user and the folders leading to it are left
+    $left = @(Get-ChildItem $target -Recurse -Force | ForEach-Object { $_.FullName.Substring($target.Length + 1) } | Sort-Object)
+    $expected = @('many', 'many\d007', 'many\d007\sub', 'many\d007\sub\user.txt')
+    if (($left -join ';') -ne ($expected -join ';')) { throw "Left after uninstall: $($left -join ', ')" }
+    Remove-Item $target -Recurse
+    Write-Host "STANDARD_USER_MIGRATION_OK arch=$arch"
+}
