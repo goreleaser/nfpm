@@ -5,8 +5,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"sort"
@@ -921,7 +923,7 @@ func removeStaleSidecar(info *nfpm.Info) error {
 	if strings.TrimSpace(info.Target) == "" {
 		return nil
 	}
-	if err := os.Remove(sidecarPath(info)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(sidecarPath(info)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("xbps: remove stale signature sidecar: %w", err)
 	}
 	return nil
