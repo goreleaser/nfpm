@@ -246,7 +246,7 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 
 	// The single primary feature every component is associated with.
 	b.Feature(mainFeature).WithTitle(info.MSI.ProductName).WithLevel(1)
-	persistInstallFolder(b, info, upgradeCode)
+	installLocation := persistInstallFolder(b, info, upgradeCode)
 
 	ids := newIDTable()
 	placed, err := addContents(b, info, upgradeCode, ids, createdDirs)
@@ -264,7 +264,7 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 		return err
 	}
 
-	addEnvironment(b, info, placed)
+	addEnvironment(installLocation, info)
 
 	// Major upgrades are always on: every release replaces older installs of
 	// the same upgrade code, which is what every other nfpm packager does by

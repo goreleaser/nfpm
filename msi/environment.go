@@ -1,15 +1,11 @@
 package msi
 
 import (
-	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/goreleaser/nfpm/v2"
-	"github.com/goreleaser/nfpm/v2/files"
 	"go.digitalxero.dev/go-msi"
 )
 
@@ -54,26 +50,26 @@ func validateEnvironment(info *nfpm.Info) error {
 			return fail(fmt.Sprintf("conflicts with another entry for %s", e.Name))
 		}
 		set[name] = isSet
-		entry := name + "=" + strings.ToLower(e.Value)
+		entry := name + "=" + e.Value
+		// property names are case sensitive: only literal values ignore case
+		if !strings.Contains(e.Value, "[") {
+			entry = strings.ToLower(entry)
+		}
 		if entries[entry] {
 			return fail("duplicates another entry")
 		}
 		entries[entry] = true
 	}
-	if len(info.MSI.Environment) > 0 && !slices.ContainsFunc(info.Contents, isFile) {
-		return errors.New("package msi.environment requires at least one file in contents")
-	}
 	return nil
 }
 
-// addEnvironment attaches the variables to the component of the first installed
-// file, so that they are written and removed together with the product.
-func addEnvironment(b msi.PackageBuilder, info *nfpm.Info, placed map[string]placement) {
+// addEnvironment attaches the variables to the install location component, so
+// that they are written and removed together with the product: it is part of
+// every package and, unlike those of files in system folders, never permanent.
+func addEnvironment(comp msi.ComponentBuilder, info *nfpm.Info) {
 	if len(info.MSI.Environment) == 0 {
 		return
 	}
-	owner := placed[slices.Min(slices.Collect(maps.Keys(placed)))]
-	comp := b.Directory(owner.rootID).Component(owner.componentID)
 	prefix := "=-*" // set on install, remove on uninstall, machine variable
 	if info.MSI.PerUser {
 		prefix = "=-"
@@ -88,8 +84,4 @@ func addEnvironment(b msi.PackageBuilder, info *nfpm.Info, placed map[string]pla
 		}
 		comp.WithEnvironment(prefix+e.Name, value)
 	}
-}
-
-func isFile(c *files.Content) bool {
-	return c.Type != files.TypeDir && c.Type != files.TypeImplicitDir
 }

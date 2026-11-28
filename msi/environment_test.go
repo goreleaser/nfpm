@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/goreleaser/nfpm/v2"
+	"github.com/goreleaser/nfpm/v2/files"
 	"github.com/goreleaser/nfpm/v2/msi"
 	"github.com/stretchr/testify/require"
 )
@@ -55,6 +56,7 @@ func TestEnvironmentInvalid(t *testing.T) {
 		"mode":                   {path("a", "replace")},
 		"conflicts":              {path("a", "append"), {Name: "path", Value: "b"}},
 		"duplicates":             {path("a", "append"), path("A", "prepend")},
+		"another entry":          {path("[TOOLS]", "append"), path("[TOOLS]", "prepend")},
 	} {
 		info := exampleInfo()
 		info.MSI.Environment = vars
@@ -65,12 +67,60 @@ func TestEnvironmentInvalid(t *testing.T) {
 	}
 }
 
-// The variables belong to the component of a file, so a package without files
-// has nowhere to put them.
-func TestEnvironmentWithoutFiles(t *testing.T) {
+// Windows Installer never removes permanent components, such as those of files
+// in system folders, so they must not own the variables: otherwise these would
+// outlive the product.
+func TestEnvironmentOwnerIsRemovedOnUninstall(t *testing.T) {
+	file := func(destination string) *files.Content {
+		return &files.Content{Source: "../testdata/fake", Destination: destination}
+	}
+	for name, contents := range map[string]files.Contents{
+		"system file first": {file("/Windows/nfpm-probe.txt"), file("/zzz/app.exe")},
+		"system files only": {file("/Windows/nfpm-probe.txt")},
+		"no files":          nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			info := exampleInfo()
+			info.Contents = contents
+			info.MSI.Environment = []nfpm.MSIEnvironment{{Name: "PATH", Value: "[INSTALLFOLDER]", Mode: "append"}}
+			db := buildDB(t, info)
+
+			rows := tableRows(t, db, "Environment")
+			require.Len(t, rows, 1)
+			owner := rowWhere(t, tableRows(t, db, "Component"), "Component", rows[0]["Component_"])
+			require.Equal(t, "NfpmInstallLocation", owner["Component"])
+			attributes, ok := owner["Attributes"].(int16)
+			require.True(t, ok, "attributes are %T", owner["Attributes"])
+			require.Zero(t, attributes&0x10, "the owner must not be permanent")
+		})
+	}
+}
+
+// Property names are case sensitive, so values that reference them differ when
+// only their case does.
+func TestEnvironmentPropertyReferenceCase(t *testing.T) {
 	info := exampleInfo()
-	info.Contents = nil
-	info.MSI.Environment = []nfpm.MSIEnvironment{{Name: "FOO", Value: "bar"}}
-	var buf bytes.Buffer
-	require.ErrorContains(t, msi.Default.Package(info, &buf), "requires at least one file")
+	info.MSI.Properties = map[string]string{"TOOLS": `C:\ToolsA`, "tools": `C:\ToolsB`}
+	info.MSI.Environment = []nfpm.MSIEnvironment{
+		{Name: "PATH", Value: "[TOOLS]", Mode: "append"},
+		{Name: "Path", Value: "[tools]", Mode: "append"},
+	}
+	require.Len(t, tableRows(t, buildDB(t, info), "Environment"), 2)
+}
+
+// Replacing PATH can leave the computer unable to boot: it can only be extended.
+func TestEnvironmentPathIsNeverReplaced(t *testing.T) {
+	for _, name := range []string{"PATH", "Path", "path"} {
+		for _, mode := range []string{"", "set", "SET", "append", "prepend"} {
+			info := exampleInfo()
+			info.MSI.Environment = []nfpm.MSIEnvironment{{Name: name, Value: "[INSTALLFOLDER]", Mode: mode}}
+			var buf bytes.Buffer
+			err := msi.Default.Package(info, &buf)
+			if mode == "append" || mode == "prepend" {
+				require.NoError(t, err, "%s %q", name, mode)
+			} else {
+				require.ErrorContains(t, err, "replacing PATH", "%s %q", name, mode)
+			}
+		}
+	}
 }
