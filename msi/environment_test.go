@@ -64,3 +64,13 @@ func TestEnvironmentInvalid(t *testing.T) {
 		require.Contains(t, err.Error(), name)
 	}
 }
+
+// The variables belong to the component of a file, so a package without files
+// has nowhere to put them.
+func TestEnvironmentWithoutFiles(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = nil
+	info.MSI.Environment = []nfpm.MSIEnvironment{{Name: "FOO", Value: "bar"}}
+	var buf bytes.Buffer
+	require.ErrorContains(t, msi.Default.Package(info, &buf), "requires at least one file")
+}
