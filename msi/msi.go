@@ -264,6 +264,8 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 		return err
 	}
 
+	addEnvironment(b, info, placed)
+
 	// Major upgrades are always on: every release replaces older installs of
 	// the same upgrade code, which is what every other nfpm packager does by
 	// default and what keeps a per-release ProductCode from leaving two
@@ -468,6 +470,10 @@ func validate(info *nfpm.Info) error {
 		if info.MSI.PerUser && root == "HKLM" {
 			return fmt.Errorf("package msi.registry[%d]: HKLM requires a per-machine install; use HKCU or HKMU, or unset msi.per_user", i)
 		}
+	}
+
+	if err := validateEnvironment(info); err != nil {
+		return err
 	}
 
 	return validateResourceOwners(info)
