@@ -345,8 +345,8 @@ func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info) map[string]bool
 type placement struct {
 	componentID string
 	rootID      string
-	// target is the installed file as a formatted path.
-	target string
+	// the installed file, as a directory identifier and a file name
+	directoryID, fileName string
 }
 
 // reservedProperties are the Property rows nfpm derives from its own fields;
@@ -671,7 +671,8 @@ func addContents(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids 
 		placed[destinationKey(dest)] = placement{
 			componentID: compID,
 			rootID:      rootID,
-			target:      "[" + parentID + "]" + escapeFormatted(fileName),
+			directoryID: parentID,
+			fileName:    fileName,
 		}
 	}
 
@@ -693,7 +694,11 @@ func addShortcuts(b msi.PackageBuilder, info *nfpm.Info, placed map[string]place
 		var sc msi.ShortcutBuilder
 		if info.MSI.PerUser {
 			// An advertised shortcut needs a file key path.
-			sc = component.Shortcut(s.Name, p.target)
+			target, err := shortcutTarget(b, p, ids)
+			if err != nil {
+				return err
+			}
+			sc = component.Shortcut(s.Name, target)
 		} else {
 			sc = component.Shortcut(s.Name, "").Advertised(mainFeature)
 		}
