@@ -18,61 +18,60 @@ import (
 )
 
 func TestRound3InstallLocation(t *testing.T) {
-	for _, perUser := range []bool{false, true} {
-		i := exampleInfo()
-		i.MSI.PerUser = perUser
-		i.Contents = i.Contents[1:]
-		db := buildDB(t, i)
-		// A raw registry lookup has no file-signature row, but the native
-		// AppSearch engine still requires the table itself (MSI error 2228).
-		signatures, err := db.Table("Signature")
-		require.NoError(t, err)
-		assert.Empty(t, signatures)
-		saved := rowWhere(t, tableRows(t, db, "Registry"), "Name", "InstallFolder")
-		root := int16(2)
-		if perUser {
-			root = 1
-		}
-		assert.Equal(t, root, saved["Root"])
-		assert.Equal(t, "[INSTALLFOLDER]", saved["Value"])
-		locator := rowWhere(t, tableRows(t, db, "RegLocator"), "Key", saved["Key"])
-		assert.Equal(t, root, locator["Root"])
-		assert.Equal(t, int16(2), locator["Type"], "metadata is explicitly in the 32-bit registry view")
-		component := rowWhere(t, tableRows(t, db, "Component"), "Component", saved["Component_"])
-		assert.Equal(t, attrRegistryKeyPath, component["Attributes"])
-		assert.Equal(t, saved["Registry"], component["KeyPath"])
-		// ICE80: a 32-bit component must not sit in a 64-bit folder, which
-		// INSTALLFOLDER is for a per-machine 64-bit package.
-		directory := "INSTALLFOLDER"
-		if !perUser {
-			directory = "TARGETDIR"
-		}
-		assert.Equal(t, directory, component["Directory_"])
-		assert.Contains(t, property(t, db, "SecureCustomProperties"), "INSTALLFOLDER")
-		assert.Contains(t, property(t, db, "SecureCustomProperties"), "NFPM_SAVED_INSTALLFOLDER")
-		ca := rowWhere(t, tableRows(t, db, "CustomAction"), "Action", "NfpmRestoreInstallFolder")
-		assert.Equal(t, int16(51), ca["Type"])
-		assert.Equal(t, "INSTALLFOLDER", ca["Source"])
-		assert.Equal(t, "[NFPM_SAVED_INSTALLFOLDER]", ca["Target"])
-		for _, table := range []string{"InstallExecuteSequence", "InstallUISequence"} {
-			rows := tableRows(t, db, table)
-			restore := rowWhere(t, rows, "Action", "NfpmRestoreInstallFolder")
-			assert.Equal(t, "NOT INSTALLFOLDER AND NFPM_SAVED_INSTALLFOLDER", restore["Condition"])
-			assert.Less(t, rowWhere(t, rows, "Action", "AppSearch")["Sequence"].(int16), restore["Sequence"].(int16))
-			assert.Less(t, restore["Sequence"].(int16), rowWhere(t, rows, "Action", "CostInitialize")["Sequence"].(int16))
-		}
+	// ICE80: a 32-bit component must not sit in a 64-bit folder, which
+	// INSTALLFOLDER is for a per-machine 64-bit package.
+	for _, tt := range []struct {
+		arch      string
+		perUser   bool
+		directory string
+	}{
+		{"amd64", false, "TARGETDIR"},
+		{"amd64", true, "INSTALLFOLDER"},
+		{"arm64", false, "TARGETDIR"},
+		{"arm64", true, "INSTALLFOLDER"},
+		{"386", false, "INSTALLFOLDER"},
+		{"386", true, "INSTALLFOLDER"},
+	} {
+		t.Run(fmt.Sprintf("%s per user %t", tt.arch, tt.perUser), func(t *testing.T) {
+			i := exampleInfo()
+			i.Arch = tt.arch
+			i.MSI.PerUser = tt.perUser
+			i.Contents = i.Contents[1:]
+			db := buildDB(t, i)
+			// A raw registry lookup has no file-signature row, but the native
+			// AppSearch engine still requires the table itself (MSI error 2228).
+			signatures, err := db.Table("Signature")
+			require.NoError(t, err)
+			assert.Empty(t, signatures)
+			saved := rowWhere(t, tableRows(t, db, "Registry"), "Name", "InstallFolder")
+			root := int16(2)
+			if tt.perUser {
+				root = 1
+			}
+			assert.Equal(t, root, saved["Root"])
+			assert.Equal(t, "[INSTALLFOLDER]", saved["Value"])
+			locator := rowWhere(t, tableRows(t, db, "RegLocator"), "Key", saved["Key"])
+			assert.Equal(t, root, locator["Root"])
+			assert.Equal(t, int16(2), locator["Type"], "metadata is explicitly in the 32-bit registry view")
+			component := rowWhere(t, tableRows(t, db, "Component"), "Component", saved["Component_"])
+			assert.Equal(t, attrRegistryKeyPath, component["Attributes"])
+			assert.Equal(t, saved["Registry"], component["KeyPath"])
+			assert.Equal(t, tt.directory, component["Directory_"])
+			assert.Contains(t, property(t, db, "SecureCustomProperties"), "INSTALLFOLDER")
+			assert.Contains(t, property(t, db, "SecureCustomProperties"), "NFPM_SAVED_INSTALLFOLDER")
+			ca := rowWhere(t, tableRows(t, db, "CustomAction"), "Action", "NfpmRestoreInstallFolder")
+			assert.Equal(t, int16(51), ca["Type"])
+			assert.Equal(t, "INSTALLFOLDER", ca["Source"])
+			assert.Equal(t, "[NFPM_SAVED_INSTALLFOLDER]", ca["Target"])
+			for _, table := range []string{"InstallExecuteSequence", "InstallUISequence"} {
+				rows := tableRows(t, db, table)
+				restore := rowWhere(t, rows, "Action", "NfpmRestoreInstallFolder")
+				assert.Equal(t, "NOT INSTALLFOLDER AND NFPM_SAVED_INSTALLFOLDER", restore["Condition"])
+				assert.Less(t, rowWhere(t, rows, "Action", "AppSearch")["Sequence"].(int16), restore["Sequence"].(int16))
+				assert.Less(t, restore["Sequence"].(int16), rowWhere(t, rows, "Action", "CostInitialize")["Sequence"].(int16))
+			}
+		})
 	}
-}
-
-// A 32-bit package installs into the 32-bit Program Files folder, so the
-// install location component can stay there.
-func TestInstallLocationDirectory32Bit(t *testing.T) {
-	i := exampleInfo()
-	i.Arch = "386"
-	i.Contents = i.Contents[1:]
-	db := buildDB(t, i)
-	component := rowWhere(t, tableRows(t, db, "Component"), "Component", "NfpmInstallLocation")
-	assert.Equal(t, "INSTALLFOLDER", component["Directory_"])
 }
 
 func TestRound3MSIExpansion(t *testing.T) {
