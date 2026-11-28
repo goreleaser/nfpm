@@ -70,8 +70,8 @@ github.com/cyphar/filepath-securejoin v0.7.0 h1:s0Y3ITPy6sQn5xt54DuYvTF8hu134ooY
 github.com/cyphar/filepath-securejoin v0.7.0/go.mod h1:ymLGms/u3BYaviIiuKFnUx8EkQEZeK6cInNoAPJA3o4=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/dihedron/go-msi v0.5.6-0.20261128093226-4cd180ba56b7 h1:dh5IJHNSbBKQ/rUH8jsB/sMvZwusxrz7tzf1hBZCPM8=
-github.com/dihedron/go-msi v0.5.6-0.20261128093226-4cd180ba56b7/go.mod h1:35kwoGr7xw3X4JQdNLZLsKozJiuQgLCNbadpE9dNZEk=
+github.com/dihedron/go-msi v0.5.6-0.20261128104127-51a66729c028 h1:91Pk7k8QsCdxgfv+GXebCCq9gkVmxyzHK2kZdKM+94U=
+github.com/dihedron/go-msi v0.5.6-0.20261128104127-51a66729c028/go.mod h1:35kwoGr7xw3X4JQdNLZLsKozJiuQgLCNbadpE9dNZEk=
 github.com/elazarl/goproxy v1.7.2 h1:Y2o6urb7Eule09PjlhQRGNsqRfPmYI3KKQLFpCAV3+o=
 github.com/elazarl/goproxy v1.7.2/go.mod h1:82vkLNir0ALaW14Rc399OTTjyNREgmdL2cVoIbS6XaE=
 github.com/emirpasic/gods v1.18.1 h1:FXtiHYKDGKCW2KzwZKx0iC0PQmdlorYgdFG9jPXJ1Bc=
