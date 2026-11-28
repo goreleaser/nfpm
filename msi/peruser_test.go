@@ -104,3 +104,16 @@ func TestPerMachineIsUnchangedByPerUserRules(t *testing.T) {
 		assert.Equal(t, attr64bit, component["Attributes"], "%s", component["Component"])
 	}
 }
+
+// HKU cannot be a per-user key path either, so such a value's component gets
+// one under HKCU.
+func TestPerUserUsersRoot(t *testing.T) {
+	info := perUserInfo()
+	info.MSI.Registry = []nfpm.MSIRegistry{{Root: "HKU", Key: `.DEFAULT\Software\TestApp`, Name: "a", Value: "b"}}
+	db := buildDB(t, info)
+	registry := tableRows(t, db, "Registry")
+	value := rowWhere(t, registry, "Key", `.DEFAULT\Software\TestApp`)
+	assert.Equal(t, int16(3), value["Root"], "HKU is kept as authored")
+	component := rowWhere(t, tableRows(t, db, "Component"), "Component", value["Component_"])
+	assert.Equal(t, int16(1), rowWhere(t, registry, "Registry", component["KeyPath"])["Root"], "HKCU")
+}
