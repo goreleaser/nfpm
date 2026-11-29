@@ -13,6 +13,10 @@ contents:
   - src: ${MSI_PAYLOAD}
     dst: "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe"
     expand: true
+  # the same, with characters that take two UTF-16 units
+  - src: ${MSI_PAYLOAD}
+    dst: "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe"
+    expand: true
   # more folders than two digits of RemoveFile rows can number
   - src: ./dist/migrate-tree/
     dst: /many
@@ -26,11 +30,15 @@ msi:
   file_versions:
     /testapp.exe: ""
     "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe": ""
+    "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe": ""
   shortcuts:
     - name: "NfpmMigrate"
       target: /testapp.exe
     - name: "NfpmMigrateLong"
       target: "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe"
+      directory: DesktopFolder
+    - name: "NfpmMigrateWide"
+      target: "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe"
       directory: DesktopFolder
   registry:
     - root: HKCU
