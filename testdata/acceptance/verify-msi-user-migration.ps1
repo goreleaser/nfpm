@@ -8,7 +8,8 @@ $longName = ('[' * 65) + '.exe'
 # Windows PowerShell reads this script in the ANSI code page: spell the emoji out
 $wideName = ('[' * 45) + ([char]::ConvertFromUtf32(0x1F600) * 30) + '.exe'
 $installer = New-Object -ComObject WindowsInstaller.Installer
-$shell = New-Object -ComObject WScript.Shell
+# unlike WScript.Shell, it returns characters outside the ANSI code page
+$shell = New-Object -ComObject Shell.Application
 $startShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NfpmMigrate.lnk'
 $desktopShortcut = Join-Path $env:USERPROFILE 'Desktop\NfpmMigrateLong.lnk'
 $wideShortcut = Join-Path $env:USERPROFILE 'Desktop\NfpmMigrateWide.lnk'
@@ -38,7 +39,8 @@ function Assert-Installed([string]$target) {
         @{ Link = $wideShortcut; File = (Join-Path $target "wide\$wideName") }
     )) {
         if (-not (Test-Path -LiteralPath $case.File)) { throw "$($case.File) is missing" }
-        $resolved = $shell.CreateShortcut($case.Link).TargetPath
+        $folder = $shell.Namespace((Split-Path $case.Link))
+        $resolved = $folder.ParseName((Split-Path $case.Link -Leaf)).GetLink.Path
         if ($resolved -ne $case.File) { throw "$($case.Link) points at '$resolved', not '$($case.File)'" }
     }
     if ((Get-ItemProperty $productKey).Installed -ne '1') { throw 'HKCU value is missing' }
