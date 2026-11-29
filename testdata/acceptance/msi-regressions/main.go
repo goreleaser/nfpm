@@ -43,6 +43,12 @@ func generate() error {
 		if err := write("environment-"+value, info); err != nil {
 			return err
 		}
+		// a user cannot write into the system folder
+		info.MSI.PerUser = true
+		info.Contents = info.Contents[1:]
+		if err := write("environment-user-"+value, info); err != nil {
+			return err
+		}
 	}
 	for _, fixture := range []struct {
 		file, product, version, override, arch, source string

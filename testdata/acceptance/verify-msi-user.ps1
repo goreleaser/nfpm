@@ -64,6 +64,7 @@ try {
         Remove-Item $marker -Force
         Write-Host "STANDARD_USER_UNICODE_INSTALL_REMOVE_OK case=$($case.name) sid=$($identity.User.Value)"
     }
+    & (Join-Path $Fixture 'verify-msi-user-environment.ps1') -Fixture $Fixture
 } finally {
     Stop-Transcript
 }
