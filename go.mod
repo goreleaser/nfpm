@@ -11,7 +11,7 @@ require (
 	github.com/blakesmith/ar v0.0.0-20190502131153-809d4375e1fb
 	github.com/caarlos0/go-version v0.2.2
 	github.com/charmbracelet/fang v1.0.0
-	github.com/goreleaser/chglog v0.7.5
+	github.com/goreleaser/chglog v0.7.6
 	github.com/goreleaser/fileglob v1.4.1
 	github.com/invopop/jsonschema v0.14.0
 	github.com/klauspost/compress v1.20.5
