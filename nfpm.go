@@ -353,6 +353,11 @@ func (c *Config) expandMSI(cfg *MSI) {
 			cfg.Services[i].Dependencies[j] = expandMSIValue(cfg.Services[i].Dependencies[j], c.envMappingFunc)
 		}
 	}
+	for i := range cfg.Environment {
+		cfg.Environment[i].Name = expandMSIValue(cfg.Environment[i].Name, c.envMappingFunc)
+		cfg.Environment[i].Value = expandMSIValue(cfg.Environment[i].Value, c.envMappingFunc)
+		cfg.Environment[i].Mode = expandMSIValue(cfg.Environment[i].Mode, c.envMappingFunc)
+	}
 	for i := range cfg.Registry {
 		cfg.Registry[i].Root = expandMSIValue(cfg.Registry[i].Root, c.envMappingFunc)
 		cfg.Registry[i].Key = expandMSIValue(cfg.Registry[i].Key, c.envMappingFunc)
@@ -668,6 +673,7 @@ type MSI struct {
 	Shortcuts    []MSIShortcut     `yaml:"shortcuts,omitempty" json:"shortcuts,omitempty" jsonschema:"title=shortcuts to create"`
 	Services     []MSIService      `yaml:"services,omitempty" json:"services,omitempty" jsonschema:"title=windows services to install"`
 	Registry     []MSIRegistry     `yaml:"registry,omitempty" json:"registry,omitempty" jsonschema:"title=registry entries to create"`
+	Environment  []MSIEnvironment  `yaml:"environment,omitempty" json:"environment,omitempty" jsonschema:"title=environment variables to set"`
 	Signature    MSISignature      `yaml:"signature,omitempty" json:"signature,omitempty" jsonschema:"title=msi signature"`
 }
 
@@ -709,6 +715,15 @@ type MSIRegistry struct {
 	Key   string `yaml:"key" json:"key" jsonschema:"title=registry key path"`
 	Name  string `yaml:"name,omitempty" json:"name,omitempty" jsonschema:"title=value name"`
 	Value string `yaml:"value,omitempty" json:"value,omitempty" jsonschema:"title=value data"`
+}
+
+// MSIEnvironment describes an environment variable set by an MSI package. It is
+// a machine variable (a user variable for per-user installs) and is removed on
+// uninstall; with the append and prepend modes only the added entry is removed.
+type MSIEnvironment struct {
+	Name  string `yaml:"name" json:"name" jsonschema:"title=variable name,example=PATH"`
+	Value string `yaml:"value" json:"value" jsonschema:"title=variable value,example=[INSTALLFOLDER]"`
+	Mode  string `yaml:"mode,omitempty" json:"mode,omitempty" jsonschema:"title=how the value is applied,pattern=^([sS][eE][tT]|[aA][pP][pP][eE][nN][dD]|[pP][rR][eE][pP][eE][nN][dD])$,default=set"`
 }
 
 // MSISignature contains signing configuration for MSI packages.

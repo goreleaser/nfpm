@@ -934,6 +934,17 @@ msi:
       # install folder path.
       value: "[INSTALLFOLDER]"
 
+  # Environment variables, written through the Windows Installer Environment
+  # table, so no script is needed. They are machine variables (user variables
+  # for per-user installs) and are removed on uninstall.
+  environment:
+    - name: PATH
+      # Windows Installer properties are expanded.
+      value: "[INSTALLFOLDER]"
+      # set (default) replaces the variable and removes it on uninstall;
+      # append and prepend add one entry and remove only that entry.
+      mode: append
+
   # MSI signing configuration (Authenticode).
   # Uses PFX certificates (not PGP like Linux packagers).
   signature:
