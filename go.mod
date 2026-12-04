@@ -92,3 +92,5 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 )
+
+replace go.digitalxero.dev/go-msi => github.com/dihedron/go-msi v0.5.6-0.20261128234545-d4daa439c131
