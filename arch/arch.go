@@ -82,12 +82,30 @@ func (ArchLinux) ConventionalFileName(info *nfpm.Info) string {
 	name := fmt.Sprintf(
 		"%s-%s-%d-%s.pkg.tar.zst",
 		info.Name,
-		info.Version+strings.ReplaceAll(info.Prerelease, "-", "_"),
+		archVersion(info),
 		pkgrel,
 		info.Arch,
 	)
 
 	return validPkgName(name)
+}
+
+// archVersion returns the pkgver without the pkgrel: the version followed by
+// the prerelease. Pacman ranks a version with a trailing alphabetic segment
+// below the same version without it (1.2.0rc1 < 1.2.0), but a trailing
+// number above it (1.2.01 > 1.2.0). A prerelease that does not start with a
+// letter therefore gets a "pre" marker, so every prerelease sorts below the
+// final release.
+func archVersion(info *nfpm.Info) string {
+	prerelease := strings.ReplaceAll(info.Prerelease, "-", "_")
+	if prerelease != "" && !isASCIILetter(prerelease[0]) {
+		prerelease = "pre" + prerelease
+	}
+	return info.Version + prerelease
+}
+
+func isASCIILetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // validPkgName removes any invalid characters from a string
@@ -314,7 +332,7 @@ func createPkginfo(info *nfpm.Info, tw *tar.Writer, totalSize int64) (*MtreeEntr
 		pkgrel = 1
 	}
 
-	version := info.Version + strings.ReplaceAll(info.Prerelease, "-", "_")
+	version := archVersion(info)
 	pkgver := fmt.Sprintf("%s-%d", version, pkgrel)
 	if info.Epoch != "" {
 		epoch, err := strconv.ParseUint(info.Epoch, 10, 64)
