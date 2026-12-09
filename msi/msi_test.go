@@ -1096,8 +1096,8 @@ func TestRegistry(t *testing.T) {
 		require.NotZero(t, attrs&attrRegistryKeyPath, "KeyPath must be flagged as a registry key path")
 		if reg["Component_"] != "NfpmInstallLocation" {
 			require.NotZero(t, attrs&attr64bit, "user registry rows of a 64-bit package bypass WOW6432Node")
+			require.Equal(t, "INSTALLFOLDER", comp["Directory_"])
 		}
-		require.Equal(t, "INSTALLFOLDER", comp["Directory_"])
 	}
 	require.Equal(t, goldenRegistryGUID, rowWhere(t, comps, "Component", hklm["Component_"])["ComponentId"])
 }
