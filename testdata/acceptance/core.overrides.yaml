@@ -41,7 +41,7 @@ overrides:
   apk:
     depends:
       - bash
-      - fish
+      - zsh
     scripts:
       postinstall: ./testdata/acceptance/scripts/postinstall.sh
       preremove: ./testdata/acceptance/scripts/preremove.sh
