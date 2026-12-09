@@ -271,10 +271,6 @@ func PrepareForPackager(
 			continue
 		}
 
-		if err := validateDestination(content.Destination); err != nil {
-			return nil, err
-		}
-
 		switch content.Type {
 		case TypeDir:
 			// implicit directories at the same destination can just be overwritten
@@ -354,13 +350,6 @@ func PrepareForPackager(
 	sort.Sort(res)
 
 	return res, nil
-}
-
-func validateDestination(destination string) error {
-	if strings.ContainsAny(destination, "\r\n") {
-		return fmt.Errorf("content destination %q contains a newline or carriage return", destination)
-	}
-	return nil
 }
 
 func isRelevantForPackager(packager string, content *Content) bool {
@@ -469,9 +458,6 @@ func addGlobbedFiles(
 	mtime time.Time,
 ) error {
 	for src, dst := range globbed {
-		if err := validateDestination(dst); err != nil {
-			return err
-		}
 		dst = NormalizeAbsoluteFilePath(dst)
 		presentContent, destinationOccupied := all[dst]
 		if destinationOccupied {
@@ -544,9 +530,6 @@ func addTree(
 		}
 
 		destination := filepath.Join(tree.Destination, relPath)
-		if err := validateDestination(destination); err != nil {
-			return err
-		}
 
 		c := &Content{
 			FileInfo: &ContentFileInfo{},

@@ -142,12 +142,13 @@ func TestArchPackageNewlines(t *testing.T) {
 				err := Default.Package(info, io.Discard)
 				require.ErrorContains(t, err, "url")
 			})
-			t.Run("destination", func(t *testing.T) {
+			t.Run("backup", func(t *testing.T) {
 				info := exampleInfo()
 				destination := "/etc/fake" + char + "injected"
 				info.Contents[1].Destination = destination
 				err := Default.Package(info, io.Discard)
-				require.ErrorContains(t, err, fmt.Sprintf("%q", destination))
+				require.ErrorContains(t, err, `"backup"`)
+				require.ErrorContains(t, err, fmt.Sprintf("%q", files.AsRelativePath(destination)))
 			})
 		})
 	}
