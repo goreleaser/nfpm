@@ -1464,6 +1464,33 @@ func TestDirectories(t *testing.T) {
 	require.Equal(t, h.Mode(), int(tagDirectory|0o700))
 }
 
+func TestSymlinkWithImplicitTreeDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		packager *RPM
+	}{
+		{"rpm", DefaultRPM},
+		{"srpm", DefaultSRPM},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			info := exampleInfo()
+			info.Contents = files.Contents{
+				{Source: "/opt/usr", Destination: "/usr", Type: files.TypeSymlink},
+				{Source: t.TempDir(), Destination: "/usr/bin", Type: files.TypeTree},
+			}
+			require.NoError(t, nfpm.Validate(info))
+			require.NoError(t, tt.packager.Package(info, io.Discard))
+
+			info = exampleInfo()
+			info.Contents = files.Contents{
+				{Source: "/opt/usr", Destination: "/usr", Type: files.TypeSymlink},
+				{Source: "../testdata/whatever.conf", Destination: "/usr/bin/file"},
+			}
+			require.ErrorIs(t, tt.packager.Package(info, io.Discard), files.ErrContentCollision)
+		})
+	}
+}
+
 func TestTreeDirectoriesUseUnixMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not preserve Unix directory permission bits")
