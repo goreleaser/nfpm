@@ -356,7 +356,7 @@ func PrepareForPackager(
 	}
 
 	for _, content := range res {
-		if (packager == "rpm" || packager == "srpm") && content.Type == TypeImplicitDir {
+		if packager == "rpm" && content.Type == TypeImplicitDir {
 			continue
 		}
 		for parent := path.Clean(content.Destination); parent != "/" && parent != "."; {

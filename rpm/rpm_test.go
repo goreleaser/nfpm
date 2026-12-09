@@ -1491,6 +1491,16 @@ func TestSymlinkWithImplicitTreeDirectory(t *testing.T) {
 	}
 }
 
+func TestValidateSRPMTaggedContentBelowSymlink(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = files.Contents{
+		{Source: "/opt/usr", Destination: "/usr", Type: files.TypeSymlink},
+		{Source: "../testdata/whatever.conf", Destination: "/usr/bin/file", Packager: "srpm"},
+	}
+	require.NoError(t, nfpm.Validate(info))
+	require.NoError(t, DefaultSRPM.Package(info, io.Discard))
+}
+
 func TestTreeDirectoriesUseUnixMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not preserve Unix directory permission bits")
