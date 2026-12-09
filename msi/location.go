@@ -15,11 +15,17 @@ func persistInstallFolder(b msi.PackageBuilder, info *nfpm.Info, upgradeCode str
 	if info.MSI.PerUser {
 		root = msi.RegistryRootHKCU
 	}
-	b.Directory(installFolder).Component("NfpmInstallLocation").
+	// The component is 32-bit, so it must not sit in a 64-bit folder (ICE80).
+	// It installs only a registry value, which its directory does not affect.
+	directory := installFolder
+	if is64bit(info.Arch) && !info.MSI.PerUser {
+		directory = "TARGETDIR"
+	}
+	b.Directory(directory).Component("NfpmInstallLocation").
 		WithGUID(deriveGUID(identitySeed("install-location", upgradeCode, info.Arch))).
 		WithAttributes(msidbComponentAttributesRegistryKeyPath).
 		RegistryKey(root, key).Value("InstallFolder", "[INSTALLFOLDER]").AsKeyPath()
-	b.Directory(installFolder).Component("NfpmInstallLocation").AssociateToFeature(mainFeature)
+	b.Directory(directory).Component("NfpmInstallLocation").AssociateToFeature(mainFeature)
 	b.Search("NFPM_SAVED_INSTALLFOLDER").InRegistry(root, key, "InstallFolder").AsRawValue()
 	restore := b.CustomAction("NfpmRestoreInstallFolder").
 		SetProperty(installFolder, "[NFPM_SAVED_INSTALLFOLDER]")
