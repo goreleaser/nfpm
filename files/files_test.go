@@ -897,6 +897,51 @@ func TestTreeOwner(t *testing.T) {
 	}, withoutFileInfo(results))
 }
 
+func TestDestinationNewlines(t *testing.T) {
+	for name, char := range map[string]string{"LF": "\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			for _, dst := range []string{"/etc/foo" + char + "bar", "/etc/foo" + char + "bar/../file"} {
+				_, err := files.PrepareForPackager(files.Contents{{
+					Source: "testdata/deep-paths/nested1/nested2/a.txt", Destination: dst, Type: files.TypeConfig,
+				}}, 0, "", false, mtime)
+				require.ErrorContains(t, err, fmt.Sprintf("%q", dst))
+			}
+		})
+	}
+}
+
+func TestDestinationOtherCharacters(t *testing.T) {
+	_, err := files.PrepareForPackager(files.Contents{{
+		Destination: "/etc/foo bar\t\u00e9", Type: files.TypeDir,
+	}}, 0, "", false, mtime)
+	require.NoError(t, err)
+}
+
+func TestExpandedDestinationNewlines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows filenames cannot contain newlines")
+	}
+	for name, char := range map[string]string{"LF": "\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			src := t.TempDir()
+			filename := "foo" + char + "bar"
+			require.NoError(t, os.WriteFile(filepath.Join(src, filename), nil, 0o644))
+			for _, tt := range []struct {
+				name    string
+				content *files.Content
+			}{
+				{"tree", &files.Content{Source: src, Destination: "/etc", Type: files.TypeConfigTree}},
+				{"glob", &files.Content{Source: filepath.Join(src, "*"), Destination: "/etc/", Type: files.TypeConfig}},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					_, err := files.PrepareForPackager(files.Contents{tt.content}, 0, "", false, mtime)
+					require.ErrorContains(t, err, fmt.Sprintf("%q", "/etc/"+filename))
+				})
+			}
+		})
+	}
+}
+
 func TestTree(t *testing.T) {
 	results, err := files.PrepareForPackager(
 		files.Contents{
