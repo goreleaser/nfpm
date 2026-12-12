@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -89,6 +90,23 @@ func ParseWithEnvMapping(in io.Reader, mapping func(string) string) (config Conf
 	return parse(in, mapping, nil)
 }
 
+// checkEmptyContents rejects empty entries, such as a lone "-", which decode
+// as nil and would be dereferenced later.
+func (c *Config) checkEmptyContents() error {
+	if i := slices.Index(c.Contents, nil); i >= 0 {
+		return fmt.Errorf("contents[%d] is empty", i)
+	}
+	for _, format := range slices.Sorted(maps.Keys(c.Overrides)) {
+		if c.Overrides[format] == nil {
+			continue
+		}
+		if i := slices.Index(c.Overrides[format].Contents, nil); i >= 0 {
+			return fmt.Errorf("overrides.%s.contents[%d] is empty", format, i)
+		}
+	}
+	return nil
+}
+
 func parse(in io.Reader, mapping func(string) string, lookup func(string) (string, bool)) (config Config, err error) {
 	dec := yaml.NewDecoder(in)
 	dec.KnownFields(true)
@@ -99,6 +117,10 @@ func parse(in io.Reader, mapping func(string) string, lookup func(string) (strin
 	config.envLookupFunc = lookup
 	if config.envMappingFunc == nil {
 		config.envMappingFunc = func(s string) string { return s }
+	}
+
+	if err = config.checkEmptyContents(); err != nil {
+		return config, err
 	}
 
 	config.expandEnvVars()
