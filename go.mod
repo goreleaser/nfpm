@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/ProtonMail/gopenpgp/v2 v2.10.0
-	github.com/blakesmith/ar v0.0.0-20190502131153-809d4375e1fb
+	github.com/anchore/ar v0.0.0-20261211142333-3987d8d4c456
 	github.com/caarlos0/go-version v0.2.2
 	github.com/charmbracelet/fang v1.0.1
 	github.com/goreleaser/chglog v0.7.6
