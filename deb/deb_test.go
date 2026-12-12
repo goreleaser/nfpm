@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/blakesmith/ar"
+	"github.com/anchore/ar"
 	"github.com/goreleaser/chglog"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -1482,7 +1482,8 @@ func readAndFormatAsDebChangelog(tb testing.TB, changelogFileName, packageName s
 func findDataTarball(tb testing.TB, arFile []byte) string {
 	tb.Helper()
 
-	tr := ar.NewReader(bytes.NewReader(arFile))
+	tr, err := ar.NewReader(bytes.NewReader(arFile))
+	require.NoError(tb, err)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -1503,7 +1504,8 @@ func findDataTarball(tb testing.TB, arFile []byte) string {
 func extractFileFromAr(tb testing.TB, arFile []byte, filename string) []byte {
 	tb.Helper()
 
-	tr := ar.NewReader(bytes.NewReader(arFile))
+	tr, err := ar.NewReader(bytes.NewReader(arFile))
+	require.NoError(tb, err)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -1529,7 +1531,8 @@ func extractFileFromAr(tb testing.TB, arFile []byte, filename string) []byte {
 func extractAllFilesFromAr(tb testing.TB, arFile []byte) map[string][]byte {
 	tb.Helper()
 
-	tr := ar.NewReader(bytes.NewReader(arFile))
+	tr, err := ar.NewReader(bytes.NewReader(arFile))
+	require.NoError(tb, err)
 	files := make(map[string][]byte)
 	for {
 		hdr, err := tr.Next()
@@ -1717,6 +1720,20 @@ func TestWriterPathErrorsAreWrapped(t *testing.T) {
 					return err
 				}
 				return addArFile(w, "test", make([]byte, buffer.Size()), mtime)
+			},
+			want:    os.ErrClosed,
+			wantMsg: "cannot write test body to deb:",
+		},
+		{
+			name: "addArFile padding write error",
+			fn: func() error {
+				// The global header, member header, and one-byte body fill the buffer.
+				buffer := bufio.NewWriterSize(&errWriter{err: os.ErrClosed}, 8+60+1)
+				w := ar.NewWriter(buffer)
+				if err := w.WriteGlobalHeader(); err != nil {
+					return err
+				}
+				return addArFile(w, "test", []byte("x"), mtime)
 			},
 			want:    os.ErrClosed,
 			wantMsg: "cannot write test body to deb:",
