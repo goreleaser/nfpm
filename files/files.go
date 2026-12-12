@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -349,6 +350,24 @@ func PrepareForPackager(
 
 	sort.Sort(res)
 
+	// MSIX skips symlinks when writing its payload.
+	if packager == "msix" {
+		return res, nil
+	}
+
+	for _, content := range res {
+		if packager == "rpm" && content.Type == TypeImplicitDir {
+			continue
+		}
+		for parent := path.Clean(content.Destination); parent != "/" && parent != "."; {
+			parent = path.Dir(parent)
+			if ancestor, ok := contentMap[parent]; ok && ancestor.Type == TypeSymlink {
+				return nil, fmt.Errorf("%s at destination %s is beneath symlink at %s: %w",
+					content.Type, content.Destination, ancestor.Destination, ErrContentCollision)
+			}
+		}
+	}
+
 	return res, nil
 }
 
@@ -380,7 +399,7 @@ func isRelevantForPackager(packager string, content *Content) bool {
 }
 
 func addParents(contentMap map[string]*Content, path string, mtime time.Time, fileInfo *ContentFileInfo) error {
-	for _, parent := range sortedParents(path) {
+	for _, parent := range sortedParents(NormalizeAbsoluteFilePath(path)) {
 		parent = NormalizeAbsoluteDirPath(parent)
 		// check for content collision and just overwrite previously created
 		// implicit directories

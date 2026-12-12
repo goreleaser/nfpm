@@ -1,6 +1,7 @@
 package msix
 
 import (
+	"archive/zip"
 	"bytes"
 	"io"
 	"log"
@@ -201,6 +202,22 @@ func TestAddContentsSkips(t *testing.T) {
 		require.NoError(t, Default.Package(info, &buf))
 		require.Contains(t, logs.String(), "msix does not support symlinks")
 		require.NotContains(t, readManifest(t, buf.Bytes()), "link.exe")
+	})
+
+	t.Run("file below skipped symlink", func(t *testing.T) {
+		info := exampleInfo()
+		info.Contents = append(info.Contents,
+			&files.Content{Source: "/app", Destination: "/app/link", Type: files.TypeSymlink},
+			&files.Content{Source: "../testdata/whatever.conf", Destination: "/app/link/config.conf"},
+		)
+
+		var buf bytes.Buffer
+		require.NoError(t, Default.Package(info, &buf))
+		archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		require.NoError(t, err)
+		file, err := archive.Open("app/link/config.conf")
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
 	})
 
 	// Package cannot reach the empty-source guard: nfpm's globbing rejects a
