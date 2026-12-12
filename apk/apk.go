@@ -537,12 +537,8 @@ func pkgver(info *nfpm.Info) string {
 		version += "_" + info.Prerelease
 	}
 
-	if rel := info.Release; rel != "" {
-		if !strings.HasPrefix(rel, "r") {
-			rel = "r" + rel
-		}
-		version += "-" + rel
-	}
+	// apk only allows "-r<number>" after a hyphen, and nothing after the
+	// release, so the metadata goes in as another "_" suffix before it.
 	if meta := info.VersionMetadata; meta != "" {
 		if !strings.HasPrefix(meta, "p") &&
 			!strings.HasPrefix(meta, "cvs") &&
@@ -551,7 +547,14 @@ func pkgver(info *nfpm.Info) string {
 			!strings.HasPrefix(meta, "hg") {
 			meta = "p" + meta
 		}
-		version += "-" + meta
+		version += "_" + meta
+	}
+
+	if rel := info.Release; rel != "" {
+		if !strings.HasPrefix(rel, "r") {
+			rel = "r" + rel
+		}
+		version += "-" + rel
 	}
 	return version
 }
