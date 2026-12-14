@@ -615,7 +615,7 @@ func createControl(instSize int64, md5sums []byte, info *nfpm.Info) (controlTarG
 	var body bytes.Buffer
 	if err = writeControl(&body, controlData{
 		Info:          info,
-		InstalledSize: instSize / 1024,
+		InstalledSize: (instSize + 1023) / 1024, // KiB, rounded up as Debian policy requires
 	}); err != nil {
 		return nil, err
 	}

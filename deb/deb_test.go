@@ -1757,3 +1757,15 @@ func TestWriterPathErrorsAreWrapped(t *testing.T) {
 		})
 	}
 }
+
+func TestControlInstalledSizeRoundsUp(t *testing.T) {
+	info := exampleInfo()
+	require.NoError(t, nfpm.PrepareForPackager(info, packagerName))
+	// Debian policy: the size in bytes divided by 1024, rounded up.
+	for instSize, want := range map[int64]string{0: "0", 1: "1", 1024: "1", 1025: "2"} {
+		controlTarGz, err := createControl(instSize, []byte{}, info)
+		require.NoError(t, err)
+		control := extractFileFromTar(t, inflate(t, "gz", controlTarGz), "control")
+		require.Contains(t, string(control), "\nInstalled-Size: "+want+"\n", "installed size %d bytes", instSize)
+	}
+}
