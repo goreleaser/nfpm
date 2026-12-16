@@ -1,4 +1,4 @@
-FROM alpine:3.24.4 AS test_base
+FROM alpine:3.25.0 AS test_base
 ARG package
 RUN echo "${package}"
 COPY ${package} /tmp/foo.apk
@@ -79,6 +79,7 @@ RUN apk add  /tmp/foo.apk
 
 # ---- overrides test ----
 FROM min AS overrides
+RUN command -v zsh
 RUN test -e /usr/bin/fake
 RUN test -f /etc/foo/whatever.conf
 RUN test ! -f /tmp/preinstall-proof
