@@ -21,7 +21,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/blakesmith/ar"
+	"github.com/anchore/ar"
 	"github.com/goreleaser/chglog"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/deprecation"
