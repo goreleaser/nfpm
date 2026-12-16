@@ -204,6 +204,10 @@
 						"$ref": "#/$defs/MSI",
 						"title": "msi-specific settings"
 					},
+					"exe": {
+						"$ref": "#/$defs/EXE",
+						"title": "Windows exe-specific settings"
+					},
 					"name": {
 						"type": "string",
 						"title": "package name"
@@ -602,6 +606,91 @@
 				},
 				"additionalProperties": false,
 				"type": "object"
+			},
+			"EXE": {
+				"properties": {
+					"arch": {
+						"type": "string",
+						"title": "architecture in Go nomenclature",
+						"description": "amd64 or arm64; defaults to the shared arch",
+						"examples": [
+							"amd64"
+						]
+					},
+					"install_dir": {
+						"type": "string",
+						"title": "default install folder name",
+						"description": "created under Program Files (or the user's local app data for per-user installs); defaults to the package name",
+						"examples": [
+							"MyApp"
+						]
+					},
+					"per_user": {
+						"type": "boolean",
+						"title": "per-user install",
+						"description": "install under the current user's local Programs folder instead of Program Files; defaults to a per-machine install"
+					},
+					"icon": {
+						"type": "string",
+						"title": "path to the .ico icon embedded in the installer executable"
+					},
+					"display_name": {
+						"type": "string",
+						"title": "Add/Remove Programs display name",
+						"description": "defaults to the package name"
+					},
+					"publisher": {
+						"type": "string",
+						"title": "publisher shown in Add/Remove Programs",
+						"description": "defaults to the vendor or maintainer"
+					},
+					"shortcuts": {
+						"items": {
+							"$ref": "#/$defs/EXEShortcut"
+						},
+						"type": "array",
+						"title": "shortcuts to create"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
+			"EXEShortcut": {
+				"properties": {
+					"name": {
+						"type": "string",
+						"title": "shortcut display name",
+						"description": ".lnk is appended when omitted"
+					},
+					"target": {
+						"type": "string",
+						"title": "destination path of an installed file the shortcut points to",
+						"description": "relative to the install folder"
+					},
+					"directory": {
+						"type": "string",
+						"enum": [
+							"start_menu",
+							"desktop"
+						],
+						"title": "where to create the shortcut",
+						"default": "start_menu"
+					},
+					"arguments": {
+						"type": "string",
+						"title": "command-line arguments"
+					},
+					"description": {
+						"type": "string",
+						"title": "shortcut description"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object",
+				"required": [
+					"name",
+					"target"
+				]
 			},
 			"IPK": {
 				"properties": {
@@ -1240,6 +1329,10 @@
 					"msi": {
 						"$ref": "#/$defs/MSI",
 						"title": "msi-specific settings"
+					},
+					"exe": {
+						"$ref": "#/$defs/EXE",
+						"title": "Windows exe-specific settings"
 					}
 				},
 				"additionalProperties": false,

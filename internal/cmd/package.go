@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/goreleaser/nfpm/v2"
+	"github.com/goreleaser/nfpm/v2/files"
 	"github.com/spf13/cobra"
 )
 
@@ -100,19 +103,88 @@ func doPackage(configPath, target, packager string) error {
 		target = path.Join(target, pkg.ConventionalFileName(info))
 	}
 
-	f, err := os.Create(target)
+	info.Target = target
+
+	// Resolve globs and trees before creating the destination file so a glob
+	// cannot pick up the package being written (or the temporary output).
+	expanded, err := files.PrepareForPackager(
+		info.Contents,
+		info.Umask,
+		packager,
+		info.DisableGlobbing,
+		info.MTime,
+	)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	info.Target = target
-
-	if err := pkg.Package(info, f); err != nil {
-		os.Remove(target)
+	info.Contents = expanded
+	if err := ensureTargetNotInput(target, info.Contents); err != nil {
 		return err
 	}
 
+	f, tmpName, err := createTempTarget(target)
+	if err != nil {
+		return err
+	}
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := pkg.Package(info, f); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
 	fmt.Printf("created package: %s\n", target)
-	return f.Close()
+	return nil
+}
+
+func ensureTargetNotInput(target string, contents files.Contents) error {
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, c := range contents {
+		if c == nil || c.Source == "" {
+			continue
+		}
+		srcInfo, err := os.Stat(c.Source)
+		if err != nil || srcInfo.IsDir() {
+			continue
+		}
+		if os.SameFile(targetInfo, srcInfo) {
+			return fmt.Errorf("target %q is also a package input (%s)", target, c.Source)
+		}
+	}
+	return nil
+}
+
+func createTempTarget(target string) (*os.File, string, error) {
+	dir := filepath.Dir(target)
+	base := filepath.Base(target)
+	for range 100 {
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, "", err
+		}
+		name := filepath.Join(dir, "."+base+"."+hex.EncodeToString(suffix[:])+".tmp")
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		if err == nil {
+			return f, name, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("could not create a temporary output file for %q", target)
 }

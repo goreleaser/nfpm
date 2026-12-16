@@ -20,7 +20,7 @@ Thank you!
 
 ---
 
-{{< tabs items="Deb,RPM,APK,Arch Linux,IPK,MSI,MSIX" >}}
+{{< tabs items="Deb,RPM,APK,Arch Linux,IPK,MSI,MSIX,EXE" >}}
 
 {{< tab >}}
 
@@ -153,6 +153,20 @@ error. `intel64` is Itanium, not x86-64.
 |   `arm`   |   `arm`   |
 |  `arm7`   |   `arm`   |
 |   `all`   | `neutral` |
+
+{{< /tab >}}
+
+{{< tab >}}
+
+The exe packager supports 64-bit Windows only; any other input is an error.
+
+|  Input  |  Value  |
+| :-----: | :-----: |
+| `amd64` | `amd64` |
+| `x86_64` | `amd64` |
+| `x64` | `amd64` |
+| `arm64` | `arm64` |
+| `aarch64` | `arm64` |
 
 {{< /tab >}}
 

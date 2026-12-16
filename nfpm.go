@@ -310,10 +310,29 @@ func (c *Config) expandEnvVars() {
 	}
 
 	c.expandMSI(&c.MSI)
+	c.expandEXE(&c.EXE)
 	for _, override := range c.Overrides {
 		if override != nil {
 			c.expandMSI(&override.MSI)
+			c.expandEXE(&override.EXE)
 		}
+	}
+}
+
+// expandEXE expands the Windows exe installer settings. Like expandMSI it runs
+// for the base settings and for every override.
+func (c *Config) expandEXE(cfg *EXE) {
+	cfg.Arch = expandMSIValue(cfg.Arch, c.envMappingFunc)
+	cfg.InstallDir = expandMSIValue(cfg.InstallDir, c.envMappingFunc)
+	cfg.Icon = expandMSIValue(cfg.Icon, c.envMappingFunc)
+	cfg.DisplayName = expandMSIValue(cfg.DisplayName, c.envMappingFunc)
+	cfg.Publisher = expandMSIValue(cfg.Publisher, c.envMappingFunc)
+	for i := range cfg.Shortcuts {
+		cfg.Shortcuts[i].Name = expandMSIValue(cfg.Shortcuts[i].Name, c.envMappingFunc)
+		cfg.Shortcuts[i].Target = expandMSIValue(cfg.Shortcuts[i].Target, c.envMappingFunc)
+		cfg.Shortcuts[i].Directory = expandMSIValue(cfg.Shortcuts[i].Directory, c.envMappingFunc)
+		cfg.Shortcuts[i].Arguments = expandMSIValue(cfg.Shortcuts[i].Arguments, c.envMappingFunc)
+		cfg.Shortcuts[i].Description = expandMSIValue(cfg.Shortcuts[i].Description, c.envMappingFunc)
 	}
 }
 
@@ -449,6 +468,7 @@ type Overridables struct {
 	IPK        IPK            `yaml:"ipk,omitempty" json:"ipk,omitempty" jsonschema:"title=ipk-specific settings"`
 	MSIX       MSIX           `yaml:"msix,omitempty" json:"msix,omitempty" jsonschema:"title=msix-specific settings"`
 	MSI        MSI            `yaml:"msi,omitempty" json:"msi,omitempty" jsonschema:"title=msi-specific settings"`
+	EXE        EXE            `yaml:"exe,omitempty" json:"exe,omitempty" jsonschema:"title=Windows exe-specific settings"`
 }
 
 type ArchLinux struct {
@@ -671,6 +691,28 @@ type MSI struct {
 	Signature    MSISignature      `yaml:"signature,omitempty" json:"signature,omitempty" jsonschema:"title=msi signature"`
 }
 
+// EXE contains configs that are only available on Windows self-extracting
+// installer executables (.exe). Everything else comes from the shared fields:
+// name, version, arch, contents and the preinstall/postinstall scripts.
+type EXE struct {
+	Arch        string        `yaml:"arch,omitempty" json:"arch,omitempty" jsonschema:"title=architecture in Go nomenclature,description=amd64 or arm64; defaults to the shared arch,example=amd64"`
+	InstallDir  string        `yaml:"install_dir,omitempty" json:"install_dir,omitempty" jsonschema:"title=default install folder name,description=created under Program Files (or the user's local app data for per-user installs); defaults to the package name,example=MyApp"`
+	PerUser     bool          `yaml:"per_user,omitempty" json:"per_user,omitempty" jsonschema:"title=per-user install,description=install under the current user's local Programs folder instead of Program Files; defaults to a per-machine install"`
+	Icon        string        `yaml:"icon,omitempty" json:"icon,omitempty" jsonschema:"title=path to the .ico icon embedded in the installer executable"`
+	DisplayName string        `yaml:"display_name,omitempty" json:"display_name,omitempty" jsonschema:"title=Add/Remove Programs display name,description=defaults to the package name"`
+	Publisher   string        `yaml:"publisher,omitempty" json:"publisher,omitempty" jsonschema:"title=publisher shown in Add/Remove Programs,description=defaults to the vendor or maintainer"`
+	Shortcuts   []EXEShortcut `yaml:"shortcuts,omitempty" json:"shortcuts,omitempty" jsonschema:"title=shortcuts to create"`
+}
+
+// EXEShortcut describes a Windows shortcut created by the exe installer.
+type EXEShortcut struct {
+	Name        string `yaml:"name" json:"name" jsonschema:"title=shortcut display name,description=.lnk is appended when omitted"`
+	Target      string `yaml:"target" json:"target" jsonschema:"title=destination path of an installed file the shortcut points to,description=relative to the install folder"`
+	Directory   string `yaml:"directory,omitempty" json:"directory,omitempty" jsonschema:"title=where to create the shortcut,enum=start_menu,enum=desktop,default=start_menu"`
+	Arguments   string `yaml:"arguments,omitempty" json:"arguments,omitempty" jsonschema:"title=command-line arguments"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty" jsonschema:"title=shortcut description"`
+}
+
 // MSIUpgrade contains major-upgrade configuration for MSI packages. Major
 // upgrades are always enabled: every release replaces older installs of the
 // same upgrade code.
@@ -747,7 +789,8 @@ func PrepareForPackager(info *Info, packager string) (err error) {
 			(packager == "rpm" && info.RPM.Arch == "") ||
 			(packager == "apk" && info.APK.Arch == "") ||
 			(packager == "msix" && info.MSIX.Arch == "") ||
-			(packager == "msi" && info.MSI.Arch == "")) {
+			(packager == "msi" && info.MSI.Arch == "") ||
+			(packager == "exe" && info.EXE.Arch == "")) {
 		return ErrFieldEmpty{"arch"}
 	}
 	if info.Version == "" {

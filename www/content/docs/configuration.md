@@ -943,6 +943,80 @@ msi:
     timestamp_url: "http://timestamp.digicert.com"
     # The passphrase is taken from the environment variable
     # $NFPM_MSI_PASSPHRASE with a fallback to $NFPM_PASSPHRASE.
+
+# Custom configuration applied only to the Windows exe packager.
+# The exe packager builds a self-extracting installer from a Windows stub
+# compiled on demand from embedded Go source (the packaging host needs a Go
+# toolchain in PATH) with a zip payload appended. Running it validates the
+# payload, extracts `contents` into the install folder, preserving their
+# relative destinations, and runs the optional preinstall/postinstall scripts.
+# Contents destinations are relative to the install folder (a leading "/" is
+# stripped) and must be valid Windows paths; symlinks and reserved device
+# names are not supported.
+#
+# Install contract: files installed by a package are recorded in
+# `.nfpm-state.json` inside the install folder. On reinstall, package-owned
+# files from the previous version are replaced and obsolete package-owned
+# files are removed; files not owned by the package are left alone. Preinstall
+# runs before files are changed and postinstall runs after. If either hook
+# fails, or any file, shortcut, or registry operation fails, the previous
+# version's files (including obsolete ones), shortcuts, uninstall entry, and
+# install state are restored and newly installed files are removed.
+# Per-machine installs request elevation through UAC when needed; per-user
+# installs never elevate.
+#
+# The installer copies itself to `uninstall.exe` in the install folder and
+# registers an uninstall entry under
+# HKCU or HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\<name>
+# (per-user or per-machine), so the package appears in Windows "Apps & features"
+# / "Programs and Features". Running `uninstall.exe /uninstall` removes
+# package-owned files and shortcuts, the registry entry, and the install folder
+# when it is empty (user-created files are left alone; the running uninstaller
+# schedules its own removal after exit).
+# Pass `/quiet`, `/qn`, or `/s` when running the installer or uninstaller to
+# suppress the error dialog for unattended use.
+exe:
+  # Windows architecture of the embedded stub: amd64 or arm64.
+  # Defaults to the shared arch.
+  arch: amd64
+
+  # Folder created under Program Files (or under the current user's
+  # local Programs folder for per-user installs). Defaults to the package name.
+  install_dir: "My Application"
+
+  # Install for the current user only (defaults to false: a per-machine
+  # install under Program Files).
+  per_user: false
+
+  # Optional .ico file embedded as the installer executable's icon resource
+  # (and therefore also the uninstaller's). When set, shortcuts created by the
+  # installer use this icon and the uninstall entry sets DisplayIcon to the
+  # uninstaller; without it shortcuts use the target file's icon.
+  icon: ./assets/app.ico
+
+  # Name shown in the Windows uninstall entry (defaults to the package name).
+  display_name: "My Application"
+
+  # Publisher shown in the Windows uninstall entry (defaults to vendor, then
+  # maintainer).
+  publisher: "My Company"
+
+  # Optional shortcuts. `target` is a file destination relative to the install
+  # folder (the leading "/" is optional). `directory` is `start_menu` (default)
+  # or `desktop`; `.lnk` is appended to `name` when omitted.
+  shortcuts:
+    - name: "My Application"
+      target: /app.exe
+      directory: start_menu
+      arguments: ""
+      description: "Launch My Application"
+
+# Scripts for the exe packager (root `scripts.preinstall` and
+# `scripts.postinstall`): paths to .ps1, .bat, or .cmd files, executed with
+# cmd.exe or Windows PowerShell. BOM-less UTF-8 PowerShell scripts are marked
+# with a UTF-8 BOM so Windows PowerShell 5.1 reads them correctly. The hook
+# runs with NFPM_INSTALL_DIR set to the install folder. On the build host the
+# files are read and embedded in the installer.
 ```
 
 ## Templating
