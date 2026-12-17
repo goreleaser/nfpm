@@ -113,6 +113,59 @@ func TestArch(t *testing.T) {
 	}
 }
 
+func TestWriteKVPairNewlines(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"key LF", "key\ninjected", "value"},
+		{"key CR", "key\rinjected", "value"},
+		{"empty value with invalid key", "key\ninjected", ""},
+		{"value LF", "key", "value\ninjected"},
+		{"value CR", "key", "value\rinjected"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.Error(t, writeKVPair(&buf, tt.key, tt.value))
+			require.Empty(t, buf.String())
+		})
+	}
+}
+
+func TestArchPackageNewlines(t *testing.T) {
+	for name, char := range map[string]string{"LF": "\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("metadata", func(t *testing.T) {
+				info := exampleInfo()
+				info.Homepage = "https://example.com/" + char + "injected"
+				err := Default.Package(info, io.Discard)
+				require.ErrorContains(t, err, "url")
+			})
+			t.Run("backup", func(t *testing.T) {
+				info := exampleInfo()
+				destination := "/etc/fake" + char + "injected"
+				info.Contents[1].Destination = destination
+				err := Default.Package(info, io.Discard)
+				require.ErrorContains(t, err, `"backup"`)
+				require.ErrorContains(t, err, fmt.Sprintf("%q", files.AsRelativePath(destination)))
+			})
+		})
+	}
+}
+
+func TestArchDescriptionNewlines(t *testing.T) {
+	for name, newline := range map[string]string{"LF": "\n", "CRLF": "\r\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			info := exampleInfo()
+			info.Description = "first" + newline + "second"
+			pkginfoData, err := makeTestPkginfo(t, info)
+			require.NoError(t, err)
+			require.Equal(t, "first second", extractPkginfoFields(pkginfoData)["pkgdesc"])
+		})
+	}
+}
+
 func TestArchPlatform(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "test*.pkg.tar.zstd")
 	require.NoError(t, err)
