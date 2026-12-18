@@ -500,6 +500,96 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, 2|8, db.Summary().WordCount(), "per-user packages must be authored as non-elevating")
 		require.GreaterOrEqual(t, db.Summary().PageCount(), 400, "non-elevating packages require MSI 4.0")
 	})
+
+	// chain walks INSTALLFOLDER's parents up to TARGETDIR and returns their
+	// long names, INSTALLFOLDER first.
+	chain := func(t *testing.T, db gomsi.Database) []string {
+		t.Helper()
+		var names []string
+		for dir := "INSTALLFOLDER"; dir != "TARGETDIR"; {
+			parent, name := parentOf(t, db, dir)
+			names = append(names, name)
+			dir = parent
+		}
+		return names
+	}
+
+	t.Run("nested 64bit", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "My Company", "."}, chain(t, db))
+		parent, _ := parentOf(t, db, "INSTALLFOLDER")
+		grandparent, _ := parentOf(t, db, parent)
+		require.Equal(t, "ProgramFiles64Folder", grandparent)
+
+		comp := componentFor(t, db, "app.exe")
+		require.Equal(t, "INSTALLFOLDER", comp["Directory_"])
+	})
+
+	t.Run("nested 32bit with forward slashes", func(t *testing.T) {
+		info := exampleInfo()
+		info.Arch = "386"
+		info.MSI.InstallDir = "/My Company//Tools/My Application/"
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "Tools", "My Company", "."}, chain(t, db))
+		for _, r := range tableRows(t, db, "Directory") {
+			require.NotEqual(t, "ProgramFiles64Folder", r["Directory"])
+		}
+	})
+
+	t.Run("nested per user", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.PerUser = true
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "My Company", "Programs", "."}, chain(t, db))
+	})
+
+	t.Run("nested shares parents with explicit contents", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/app.exe"},
+			{Source: "../testdata/whatever.conf", Destination: "/Program Files/My Company/shared.conf"},
+		}
+		db := buildDB(t, info)
+		installParent, _ := parentOf(t, db, "INSTALLFOLDER")
+		comp := componentFor(t, db, "shared.conf")
+		require.Equal(t, installParent, comp["Directory_"],
+			"a file in the install folder's parent must reuse its Directory row")
+		var companyDirs int
+		for _, r := range tableRows(t, db, "Directory") {
+			if longName(r["DefaultDir"]) == "My Company" {
+				companyDirs++
+			}
+		}
+		require.Equal(t, 1, companyDirs)
+	})
+
+	t.Run("nested explicit subtree uses INSTALLFOLDER", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/Program Files/my company/my application/app.exe"},
+		}
+		db := buildDB(t, info)
+		require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
+	})
+}
+
+func TestInstallDirInvalid(t *testing.T) {
+	for _, dir := range []string{`\`, "//", `C:\Apps\MyApp`, `Company\..\MyApp`, `.\MyApp`} {
+		t.Run(dir, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = dir
+			err := msi.Default.Package(info, io.Discard)
+			require.ErrorContains(t, err, "msi.install_dir")
+		})
+	}
 }
 
 func TestUnicodeMetadata(t *testing.T) {
@@ -1418,6 +1508,9 @@ func TestResolvedDestinationCollisions(t *testing.T) {
 		{name: "Windows system directory alias", arch: "386", first: "/Windows/System32/app.dll", second: "/Windows/SysWOW64/app.dll"},
 		{name: "distinct 32 and 64 bit roots", first: "/app.exe", second: "/Program Files (x86)/TestApp/app.exe", allowed: true},
 		{name: "distinct install folders", installDir: "Other", first: "/app.exe", second: "/Program Files/TestApp/app.exe", allowed: true},
+		{name: "nested install folder", installDir: `Co\Custom Folder`, first: "/sub/app.exe", second: "/Program Files/co/custom folder/sub/app.exe"},
+		{name: "nested per-user folder", perUser: true, installDir: "Co/App", first: "/app.exe", second: "/AppData/Local/Programs/Co/App/app.exe"},
+		{name: "nested install folder parent", installDir: `Co\App`, first: "/app.exe", second: "/Program Files/Co/app.exe", allowed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := exampleInfo()

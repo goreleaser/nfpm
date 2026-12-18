@@ -242,13 +242,16 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 		}
 	}
 
-	createdDirs := declareInstallFolder(b, info)
+	ids := newIDTable()
+	createdDirs, err := declareInstallFolder(b, info, ids)
+	if err != nil {
+		return err
+	}
 
 	// The single primary feature every component is associated with.
 	b.Feature(mainFeature).WithTitle(info.MSI.ProductName).WithLevel(1)
 	persistInstallFolder(b, info, upgradeCode)
 
-	ids := newIDTable()
 	placed, err := addContents(b, info, upgradeCode, ids, createdDirs)
 	if err != nil {
 		return err
@@ -320,24 +323,73 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 }
 
 // declareInstallFolder declares INSTALLFOLDER with the configured install
-// directory name and parents it per the install scope: Program Files (the
+// directory and parents it per the install scope: Program Files (the
 // platform's 64- or 32-bit one) for per-machine installs, the user's
-// "%LOCALAPPDATA%\Programs" for per-user installs. It returns the set of
-// directory IDs already declared so addContents does not redeclare them.
-func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info) map[string]bool {
+// "%LOCALAPPDATA%\Programs" for per-user installs. A nested install_dir such
+// as "Company\Product" declares one directory per parent folder, with the
+// same IDs addContents derives for that path, so contents placed there
+// explicitly share them. It returns the set of directory IDs already declared
+// so addContents does not redeclare them.
+func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) (map[string]bool, error) {
 	created := map[string]bool{installFolder: true}
-	if info.MSI.PerUser {
-		b.Directory("TARGETDIR").
+	segments := installDirSegments(info)
+	parents, leaf := segments[:len(segments)-1], segments[len(segments)-1]
+
+	var parent msi.DirectoryBuilder
+	var root string
+	switch {
+	case info.MSI.PerUser:
+		root = perUserProgramsFolder
+		parent = b.Directory("TARGETDIR").
 			Subdirectory("LocalAppDataFolder", ".").
-			Subdirectory(perUserProgramsFolder, "Programs").
-			Subdirectory(installFolder, info.MSI.InstallDir)
+			Subdirectory(perUserProgramsFolder, "Programs")
 		created["LocalAppDataFolder"] = true
 		created[perUserProgramsFolder] = true
-		return created
+	case len(parents) == 0:
+		b.RootDirectory(installFolder, leaf)
+		b.InstallToProgramFiles()
+		return created, nil
+	default:
+		root = programFilesFolder(info)
+		parent = b.Directory("TARGETDIR").Subdirectory(root, ".")
+		created[root] = true
 	}
-	b.RootDirectory(installFolder, info.MSI.InstallDir)
-	b.InstallToProgramFiles()
-	return created
+
+	accum := root
+	for _, seg := range parents {
+		accum += "/" + seg
+		id, err := ids.id("d", accum)
+		if err != nil {
+			return nil, err
+		}
+		parent = parent.Subdirectory(id, seg)
+		created[id] = true
+	}
+	parent.Subdirectory(installFolder, leaf)
+	return created, nil
+}
+
+// installDirSegments splits msi.install_dir into its folder names. Both `\`
+// and `/` separate folders, and empty segments are dropped, so
+// "Company\Product" installs to "Program Files\Company\Product".
+func installDirSegments(info *nfpm.Info) []string {
+	return strings.FieldsFunc(info.MSI.InstallDir, func(r rune) bool {
+		return r == '\\' || r == '/'
+	})
+}
+
+// installDirPath is msi.install_dir as a forward-slash relative path.
+func installDirPath(info *nfpm.Info) string {
+	return strings.Join(installDirSegments(info), "/")
+}
+
+// programFilesFolder is the Program Files folder per-machine installs go
+// under: the 64-bit one on 64-bit packages.
+func programFilesFolder(info *nfpm.Info) string {
+	if is64bit(info.Arch) {
+		return "ProgramFiles64Folder"
+	}
+	return "ProgramFilesFolder"
 }
 
 // placement records where a content file was installed so shortcuts and services
@@ -376,6 +428,9 @@ func validate(info *nfpm.Info) error {
 			info.Arch)
 	}
 	if err := validateVersion(info); err != nil {
+		return err
+	}
+	if err := validateInstallDir(info); err != nil {
 		return err
 	}
 	if err := validateScripts(info); err != nil {
@@ -969,13 +1024,13 @@ func resolvedDestinationKey(info *nfpm.Info, dest string) string {
 	case installFolder:
 		if info.MSI.PerUser {
 			root = "LocalAppDataFolder"
-			rel = path.Join("Programs", info.MSI.InstallDir, rel)
+			rel = path.Join("Programs", installDirPath(info), rel)
 		} else {
 			root = "ProgramFilesFolder"
 			if is64 {
 				root = "ProgramFiles64Folder"
 			}
-			rel = path.Join(info.MSI.InstallDir, rel)
+			rel = path.Join(installDirPath(info), rel)
 		}
 	case "System64Folder":
 		root, rel = "WindowsFolder", path.Join("System32", rel)
