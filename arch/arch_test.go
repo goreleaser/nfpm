@@ -298,7 +298,7 @@ func TestArchPkginfo(t *testing.T) {
 	fields := extractPkginfoFields(pkginfoData)
 	require.Equal(t, "foo-test", fields["pkgname"])
 	require.Equal(t, "foo-test", fields["pkgbase"])
-	require.Equal(t, "1.0.0-1", fields["pkgver"])
+	require.Equal(t, "1.0.0beta_1-1", fields["pkgver"])
 	require.Equal(t, "Foo does things", fields["pkgdesc"])
 	require.Equal(t, "http://carlosbecker.com", fields["url"])
 	require.Equal(t, "Unknown Packager", fields["packager"])
@@ -332,11 +332,118 @@ func TestArchInvalidName(t *testing.T) {
 func TestArchVersionWithRelease(t *testing.T) {
 	info := exampleInfo()
 	info.Version = "0.0.1"
+	info.Prerelease = ""
 	info.Release = "4"
 	pkginfoData, err := makeTestPkginfo(t, info)
 	require.NoError(t, err)
 	fields := extractPkginfoFields(pkginfoData)
 	require.Equal(t, "0.0.1-4", fields["pkgver"])
+}
+
+func TestArchVersionWithPrerelease(t *testing.T) {
+	info := exampleInfo()
+	pkginfoData, err := makeTestPkginfo(t, info)
+	require.NoError(t, err)
+	fields := extractPkginfoFields(pkginfoData)
+	require.Equal(t, "1.0.0beta_1-1", fields["pkgver"])
+}
+
+func TestArchPrereleaseSortsBelowRelease(t *testing.T) {
+	final := exampleInfo()
+	final.Version = "1.2.0"
+	final.Prerelease = ""
+	finalVer := archVersion(final)
+	require.Equal(t, "1.2.0", finalVer)
+
+	for prerelease, expected := range map[string]string{
+		"1":      "1.2.0pre1",
+		"0.3":    "1.2.0pre0.3",
+		"beta-1": "1.2.0beta_1",
+		"rc.2":   "1.2.0rc.2",
+	} {
+		t.Run(prerelease, func(t *testing.T) {
+			info := exampleInfo()
+			info.Version = "1.2.0"
+			info.Prerelease = prerelease
+			ver := archVersion(info)
+			require.Equal(t, expected, ver)
+			require.Equal(t, -1, pacmanVercmp(ver, finalVer), "%s must sort below %s", ver, finalVer)
+
+			pkginfoData, err := makeTestPkginfo(t, info)
+			require.NoError(t, err)
+			require.Equal(t, expected+"-1", extractPkginfoFields(pkginfoData)["pkgver"])
+			require.Equal(t, "foo-test-"+expected+"-1-x86_64.pkg.tar.zst", Default.ConventionalFileName(info))
+		})
+	}
+
+	// the shape the marker avoids: a bare numeric prerelease sorts above
+	require.Equal(t, 1, pacmanVercmp("1.2.01", "1.2.0"))
+}
+
+// pacmanVercmp is a port of rpmvercmp from pacman's lib/libalpm/version.c,
+// which pacman uses to compare the version part of pkgver.
+func pacmanVercmp(a, b string) int {
+	if a == b {
+		return 0
+	}
+	isDigit := func(c byte) bool { return '0' <= c && c <= '9' }
+	isAlnum := func(c byte) bool { return isDigit(c) || isASCIILetter(c) }
+	span := func(s string, f func(byte) bool) int {
+		i := 0
+		for i < len(s) && f(s[i]) {
+			i++
+		}
+		return i
+	}
+	one, two := a, b
+	for one != "" && two != "" {
+		i := span(one, func(c byte) bool { return !isAlnum(c) })
+		j := span(two, func(c byte) bool { return !isAlnum(c) })
+		one, two = one[i:], two[j:]
+		if one == "" || two == "" {
+			break
+		}
+		if i != j {
+			if i < j {
+				return -1
+			}
+			return 1
+		}
+		isNum := isDigit(one[0])
+		f := isASCIILetter
+		if isNum {
+			f = isDigit
+		}
+		n1, n2 := span(one, f), span(two, f)
+		seg1, seg2 := one[:n1], two[:n2]
+		one, two = one[n1:], two[n2:]
+		if seg2 == "" {
+			if isNum {
+				return 1
+			}
+			return -1
+		}
+		if isNum {
+			seg1 = strings.TrimLeft(seg1, "0")
+			seg2 = strings.TrimLeft(seg2, "0")
+			if len(seg1) != len(seg2) {
+				if len(seg1) > len(seg2) {
+					return 1
+				}
+				return -1
+			}
+		}
+		if c := strings.Compare(seg1, seg2); c != 0 {
+			return c
+		}
+	}
+	if one == "" && two == "" {
+		return 0
+	}
+	if (one == "" && !(two != "" && isASCIILetter(two[0]))) || (one != "" && isASCIILetter(one[0])) {
+		return -1
+	}
+	return 1
 }
 
 func TestArchVersionWithEpoch(t *testing.T) {
