@@ -13,10 +13,33 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 )
+
+var errCancelled = errors.New("installation cancelled")
+
+type cancelReader struct {
+	r    io.Reader
+	prog *progressUI
+}
+
+func (cr cancelReader) Read(p []byte) (int, error) {
+	if cr.prog.isCancelled() {
+		return 0, errCancelled
+	}
+	return cr.r.Read(p)
+}
+
+func checkCancel(prog *progressUI) error {
+	if prog.isCancelled() {
+		return errCancelled
+	}
+	return nil
+}
 
 type payloadFile struct {
 	zf    *zip.File
@@ -25,11 +48,13 @@ type payloadFile struct {
 }
 
 type preparedPayload struct {
-	installDir string
-	dirs       []string
-	files      []payloadFile
-	pre, post  []byte
-	shortcuts  []exeformat.Shortcut
+	installDir            string
+	dirs                  []string
+	files                 []payloadFile
+	pre, post             []byte
+	preRemove, postRemove []byte
+	configPath            string
+	shortcuts             []exeformat.Shortcut
 }
 
 type installState struct {
@@ -44,18 +69,32 @@ func preparePayload(zr *zip.Reader, m *exeformat.Manifest) (*preparedPayload, er
 		return nil, fmt.Errorf("installer manifest: %w", err)
 	}
 	p := &preparedPayload{installDir: installDir}
-	scriptPaths := map[string]bool{}
-	if m.PreInstall != nil {
-		scriptPaths[m.PreInstall.Path] = true
+	if m.ConfigPath != "" {
+		configPath, err := exeformat.ValidateConfigPath(m.ConfigPath)
+		if err != nil {
+			return nil, fmt.Errorf("installer manifest configuration path: %w", err)
+		}
+		p.configPath = configPath
 	}
-	if m.PostInstall != nil {
-		scriptPaths[m.PostInstall.Path] = true
+	scriptPaths := map[string]bool{}
+	for _, script := range []*exeformat.Script{m.PreInstall, m.PostInstall, m.PreRemove, m.PostRemove} {
+		if script != nil {
+			scriptPaths[script.Path] = true
+		}
 	}
 	p.pre, err = readScript(zr, m.PreInstall, "preinstall")
 	if err != nil {
 		return nil, err
 	}
 	p.post, err = readScript(zr, m.PostInstall, "postinstall")
+	if err != nil {
+		return nil, err
+	}
+	p.preRemove, err = readScript(zr, m.PreRemove, "preremove")
+	if err != nil {
+		return nil, err
+	}
+	p.postRemove, err = readScript(zr, m.PostRemove, "postremove")
 	if err != nil {
 		return nil, err
 	}
@@ -264,8 +303,14 @@ func checkDestinations(root string, rootExists bool, p *preparedPayload) error {
 	return nil
 }
 
-func stageFiles(stageDir string, p *preparedPayload) error {
+func stageFiles(stageDir string, p *preparedPayload, onFile func(rel string), prog *progressUI) error {
 	for _, f := range p.files {
+		if err := checkCancel(prog); err != nil {
+			return err
+		}
+		if onFile != nil {
+			onFile(f.rel)
+		}
 		dst := filepath.Join(stageDir, filepath.FromSlash(f.rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
@@ -279,7 +324,7 @@ func stageFiles(stageDir string, p *preparedPayload) error {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, rc)
+		_, copyErr := io.Copy(out, cancelReader{r: rc, prog: prog})
 		closeErr := out.Close()
 		_ = rc.Close()
 		if copyErr != nil {
@@ -289,9 +334,15 @@ func stageFiles(stageDir string, p *preparedPayload) error {
 			return closeErr
 		}
 	}
+	if err := checkCancel(prog); err != nil {
+		return err
+	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if onFile != nil {
+		onFile(exeformat.UninstallerName)
 	}
 	return copyFileContents(exePath, filepath.Join(stageDir, exeformat.UninstallerName), 0o700)
 }
@@ -341,7 +392,7 @@ type backupRecord struct {
 	path    string
 }
 
-func install(m *exeformat.Manifest, p *preparedPayload) error {
+func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error {
 	root, err := resolveRoot(m, p.installDir)
 	if err != nil {
 		return err
@@ -375,13 +426,38 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 		}
 	}
 
+	totalSteps := len(p.files)*2 + len(shortcutPlans) + 5
+	if m.PreInstall != nil {
+		totalSteps++
+	}
+	if m.PostInstall != nil {
+		totalSteps++
+	}
+	doneSteps := 0
+	step := func(label string) {
+		doneSteps++
+		prog.set(label, doneSteps, totalSteps)
+	}
+	prog.set("Preparing installation", 0, totalSteps)
+	if err := checkCancel(prog); err != nil {
+		return err
+	}
+
 	stageDir, err := os.MkdirTemp("", "nfpm-stage-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stageDir)
-	if err := stageFiles(stageDir, p); err != nil {
+	if err := stageFiles(stageDir, p, func(rel string) {
+		step("Extracting " + rel)
+	}, prog); err != nil {
+		if errors.Is(err, errCancelled) {
+			return err
+		}
 		return fmt.Errorf("staging payload: %w", err)
+	}
+	if err := checkCancel(prog); err != nil {
+		return err
 	}
 
 	if !rootExists {
@@ -395,10 +471,18 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 		}
 	}
 	if m.PreInstall != nil {
-		if err := runScript(p.pre, m.PreInstall.Ext, root); err != nil {
+		step("Running pre-install script")
+		if err := runScript(p.pre, m.PreInstall.Ext, root, prog); err != nil {
 			removeNewRoot()
+			if errors.Is(err, errCancelled) {
+				return err
+			}
 			return fmt.Errorf("preinstall script: %w", err)
 		}
+	}
+	if err := checkCancel(prog); err != nil {
+		removeNewRoot()
+		return err
 	}
 
 	backupDir, err := os.MkdirTemp("", "nfpm-backup-*")
@@ -462,6 +546,7 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 	regTouched := false
 
 	rollback := func(cause error) error {
+		prog.set("Rolling back changes...", doneSteps, totalSteps)
 		var rollbackErr error
 		for _, rec := range backups {
 			if rec.existed {
@@ -496,6 +581,9 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 
 	apply := func() error {
 		for _, rel := range oldState.Files {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
 			if _, ok := newFiles[strings.ToLower(rel)]; ok {
 				continue
 			}
@@ -518,6 +606,9 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 			}
 		}
 		for _, shortcut := range oldState.Shortcuts {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
 			if _, ok := newShortcuts[strings.ToLower(shortcut)]; ok {
 				continue
 			}
@@ -539,28 +630,43 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 			}
 		}
 		for _, f := range p.files {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
+			step("Installing " + f.rel)
 			dst := filepath.Join(root, filepath.FromSlash(f.rel))
 			if err := backupAbs(dst); err != nil {
 				return err
 			}
 			staged := filepath.Join(stageDir, filepath.FromSlash(f.rel))
-			if err := installFile(staged, dst); err != nil {
+			if err := installFile(staged, dst, prog); err != nil {
 				return err
 			}
 		}
+		if err := checkCancel(prog); err != nil {
+			return err
+		}
+		step("Installing uninstaller")
 		uninstallerDst := filepath.Join(root, exeformat.UninstallerName)
 		if err := backupAbs(uninstallerDst); err != nil {
 			return err
 		}
-		if err := installFile(filepath.Join(stageDir, exeformat.UninstallerName), uninstallerDst); err != nil {
+		if err := installFile(filepath.Join(stageDir, exeformat.UninstallerName), uninstallerDst, prog); err != nil {
 			return err
 		}
 		for _, dir := range p.dirs {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
 				return err
 			}
 		}
 		for _, plan := range shortcutPlans {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
+			step("Creating shortcut " + plan.spec.Name)
 			if err := backupAbs(plan.abs); err != nil {
 				return err
 			}
@@ -568,6 +674,10 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 				return err
 			}
 		}
+		if err := checkCancel(prog); err != nil {
+			return err
+		}
+		step("Registering uninstall entry")
 		snap, err := snapshotUninstall(m)
 		if err != nil {
 			return err
@@ -579,14 +689,26 @@ func install(m *exeformat.Manifest, p *preparedPayload) error {
 		}
 		return nil
 	}
+	step("Updating installed files")
 	if err := apply(); err != nil {
 		return rollback(err)
 	}
 	if m.PostInstall != nil {
-		if err := runScript(p.post, m.PostInstall.Ext, root); err != nil {
+		if err := checkCancel(prog); err != nil {
+			return rollback(err)
+		}
+		step("Running post-install script")
+		if err := runScript(p.post, m.PostInstall.Ext, root, prog); err != nil {
+			if errors.Is(err, errCancelled) {
+				return rollback(err)
+			}
 			return rollback(fmt.Errorf("postinstall script: %w", err))
 		}
 	}
+	if err := checkCancel(prog); err != nil {
+		return rollback(err)
+	}
+	step("Finalizing installation")
 
 	stateFiles := make([]string, 0, len(p.files)+1)
 	for _, f := range p.files {
@@ -642,7 +764,7 @@ func removeEmptyDirs(root string, dirs map[string]bool) {
 	}
 }
 
-func installFile(src, dst string) error {
+func installFile(src, dst string, prog *progressUI) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -657,7 +779,7 @@ func installFile(src, dst string) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := io.Copy(tmp, in); err != nil {
+	if _, err := io.Copy(tmp, cancelReader{r: in, prog: prog}); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -732,7 +854,7 @@ func copyFileContents(src, dst string, mode os.FileMode) error {
 	return nil
 }
 
-func runScript(script []byte, ext, root string) error {
+func runScript(script []byte, ext, root string, prog *progressUI) error {
 	tmp, err := os.CreateTemp("", "nfpm-install-*"+ext)
 	if err != nil {
 		return err
@@ -756,8 +878,40 @@ func runScript(script []byte, ext, root string) error {
 		return fmt.Errorf("unsupported script extension %q", ext)
 	}
 	cmd.Dir = root
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		cmd.Dir = os.TempDir()
+	}
 	cmd.Env = append(os.Environ(), "NFPM_INSTALL_DIR="+root)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	prog.focus()
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-prog.cancelSignal():
+		killCommand(cmd)
+		<-done
+		return errCancelled
+	}
+}
+
+func killCommand(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	killer := exec.Command("taskkill.exe", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
+	killer.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+	if err := killer.Run(); err != nil {
+		_ = cmd.Process.Kill()
+	}
 }

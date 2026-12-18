@@ -348,7 +348,10 @@ umask: 0o002
 # be PowerShell (.ps1) or batch (.bat/.cmd) files, at most 8 KiB each; a
 # non-zero exit rolls back the installer transaction (including on uninstall,
 # so a failing preremove/postremove leaves the product installed until the
-# script is fixed). See the `msi` section for details.
+# script is fixed). For exe packages, scripts.preinstall/postinstall run
+# during install and scripts.preremove/postremove run during uninstall (the
+# pre-remove hook runs before files are removed and a failure aborts the
+# uninstall). See the `msi` and `exe` sections for details.
 scripts:
   preinstall: ./scripts/preinstall.sh
   postinstall: ./scripts/postinstall.sh
@@ -972,9 +975,18 @@ msi:
 # / "Programs and Features". Running `uninstall.exe /uninstall` removes
 # package-owned files and shortcuts, the registry entry, and the install folder
 # when it is empty (user-created files are left alone; the running uninstaller
-# schedules its own removal after exit).
-# Pass `/quiet`, `/qn`, or `/s` when running the installer or uninstaller to
-# suppress the error dialog for unattended use.
+# schedules its own removal after exit). If `config_path` is set, the
+# uninstaller offers a "Remove configuration data" checkbox; when checked the
+# configured file or directory is deleted recursively (it is kept otherwise,
+# and kept in quiet mode unless `/remove-config` is passed). Optional
+# preremove/postremove scripts run during uninstall.
+# Unless run with `/quiet`, `/qn`, or `/s`, the installer opens a small native
+# welcome page describing what will be installed, and the uninstaller opens a
+# confirmation page describing what will be removed. Clicking Install/Uninstall
+# shows a progress window with percent and ETA; cancelling an installation
+# before completion stops it and rolls back any changes already made. Errors
+# and cancellation are reported in a message box. Quiet mode suppresses the UI
+# and message boxes for unattended use.
 exe:
   # Windows architecture of the embedded stub: amd64 or arm64.
   # Defaults to the shared arch.
@@ -1001,6 +1013,12 @@ exe:
   # maintainer).
   publisher: "My Company"
 
+  # Optional configuration file or directory offered for removal during
+  # uninstall. Must be an absolute Windows path or start with %VAR%\ followed
+  # by a subpath (e.g. %APPDATA%\MyApp). The uninstaller shows a checkbox to
+  # delete it; it is kept by default.
+  config_path: "%APPDATA%\\My Application"
+
   # Optional shortcuts. `target` is a file destination relative to the install
   # folder (the leading "/" is optional). `directory` is `start_menu` (default)
   # or `desktop`; `.lnk` is appended to `name` when omitted.
@@ -1011,12 +1029,12 @@ exe:
       arguments: ""
       description: "Launch My Application"
 
-# Scripts for the exe packager (root `scripts.preinstall` and
-# `scripts.postinstall`): paths to .ps1, .bat, or .cmd files, executed with
-# cmd.exe or Windows PowerShell. BOM-less UTF-8 PowerShell scripts are marked
-# with a UTF-8 BOM so Windows PowerShell 5.1 reads them correctly. The hook
-# runs with NFPM_INSTALL_DIR set to the install folder. On the build host the
-# files are read and embedded in the installer.
+# Scripts for the exe packager (root `scripts.preinstall`, `postinstall`,
+# `preremove`, and `postremove`; all optional): paths to .ps1, .bat, or .cmd
+# files, executed with cmd.exe or Windows PowerShell. BOM-less UTF-8 PowerShell
+# scripts are marked with a UTF-8 BOM so Windows PowerShell 5.1 reads them
+# correctly. Each hook runs with NFPM_INSTALL_DIR set to the install folder.
+# On the build host the files are read and embedded in the installer.
 ```
 
 ## Templating

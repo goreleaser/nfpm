@@ -644,6 +644,11 @@
 						"title": "publisher shown in Add/Remove Programs",
 						"description": "defaults to the vendor or maintainer"
 					},
+					"config_path": {
+						"type": "string",
+						"title": "optional configuration location to offer for removal during uninstall",
+						"description": "absolute Windows path or %ENVVAR%\\subpath; the uninstaller shows a checkbox to delete it"
+					},
 					"shortcuts": {
 						"items": {
 							"$ref": "#/$defs/EXEShortcut"

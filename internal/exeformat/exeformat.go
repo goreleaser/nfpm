@@ -72,7 +72,69 @@ type Manifest struct {
 	Icon            bool       `json:"icon,omitempty"`
 	PreInstall      *Script    `json:"preinstall,omitempty"`
 	PostInstall     *Script    `json:"postinstall,omitempty"`
+	PreRemove       *Script    `json:"preremove,omitempty"`
+	PostRemove      *Script    `json:"postremove,omitempty"`
+	ConfigPath      string     `json:"config_path,omitempty"`
 	Shortcuts       []Shortcut `json:"shortcuts,omitempty"`
+}
+
+// ValidateConfigPath validates the optional configuration file or directory
+// offered for removal during uninstall. It must be an absolute Windows path
+// with a concrete subfolder, or start with %ENVVAR%\ followed by a concrete
+// subfolder. The returned path uses backslash separators and no trailing
+// separator.
+func ValidateConfigPath(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		return "", errors.New("configuration path is empty")
+	}
+	path = strings.ReplaceAll(path, "/", `\`)
+	for _, r := range path {
+		if r < 0x20 || strings.ContainsRune(`<>"|?*`, r) {
+			return "", fmt.Errorf("configuration path %q contains an invalid character", raw)
+		}
+	}
+	path = strings.TrimRight(path, `\`)
+	if path == "" {
+		return "", fmt.Errorf("configuration path %q is invalid", raw)
+	}
+	checkComponents := func(rest string) error {
+		if rest == "" {
+			return fmt.Errorf("configuration path %q must not be a drive or variable root", raw)
+		}
+		for _, part := range strings.Split(rest, `\`) {
+			if part == "" || part == "." || part == ".." {
+				return fmt.Errorf("configuration path %q contains an empty or relative component", raw)
+			}
+		}
+		return nil
+	}
+	if strings.HasPrefix(path, "%") {
+		end := strings.IndexByte(path[1:], '%')
+		if end <= 0 {
+			return "", fmt.Errorf("configuration path %q has an invalid environment reference", raw)
+		}
+		name := path[1 : 1+end]
+		rest := path[1+end+1:]
+		if rest == "" || !strings.HasPrefix(rest, `\`) {
+			return "", fmt.Errorf("configuration path %q must include a subfolder after %%%s%%", raw, name)
+		}
+		if err := checkComponents(strings.TrimPrefix(rest, `\`)); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	if len(path) < 4 || !isASCIILetter(path[0]) || path[1] != ':' || path[2] != '\\' {
+		return "", fmt.Errorf("configuration path %q must be an absolute Windows path or start with %%VAR%%", raw)
+	}
+	if err := checkComponents(path[3:]); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 // ShortcutFileName validates a shortcut display name and returns the .lnk

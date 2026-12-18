@@ -145,6 +145,85 @@ func TestPackagePerUserAndScripts(t *testing.T) {
 	assert.Equal(t, []byte("@echo post"), readZip(t, b.zip, manifest.PostInstall.Path))
 }
 
+func TestPackageOptionalScripts(t *testing.T) {
+	pre := writeFixture(t, "pre.ps1", "Write-Host pre")
+	post := writeFixture(t, "post.cmd", "@echo post")
+	tests := []struct {
+		name     string
+		pre      string
+		post     string
+		wantPre  bool
+		wantPost bool
+	}{
+		{name: "none"},
+		{name: "pre only", pre: pre, wantPre: true},
+		{name: "post only", post: post, wantPost: true},
+		{name: "both", pre: pre, post: post, wantPre: true, wantPost: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := exampleInfo(t)
+			info.Scripts.PreInstall = tt.pre
+			info.Scripts.PostInstall = tt.post
+
+			b := build(t, info)
+			var manifest exeformat.Manifest
+			require.NoError(t, json.Unmarshal(readZip(t, b.zip, exeformat.ManifestName), &manifest))
+			if tt.wantPre {
+				require.NotNil(t, manifest.PreInstall)
+				assert.Equal(t, ".ps1", manifest.PreInstall.Ext)
+			} else {
+				assert.Nil(t, manifest.PreInstall)
+			}
+			if tt.wantPost {
+				require.NotNil(t, manifest.PostInstall)
+				assert.Equal(t, ".cmd", manifest.PostInstall.Ext)
+			} else {
+				assert.Nil(t, manifest.PostInstall)
+			}
+			var scriptFiles []string
+			for _, f := range b.zip.File {
+				if strings.HasPrefix(f.Name, exeformat.ScriptsDir+"/") {
+					scriptFiles = append(scriptFiles, f.Name)
+				}
+			}
+			assert.Len(t, scriptFiles, boolToInt(tt.wantPre)+boolToInt(tt.wantPost))
+		})
+	}
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func TestPackageUninstallScriptsAndConfigPath(t *testing.T) {
+	info := exampleInfo(t)
+	pre := writeFixture(t, "pre-remove.ps1", "Write-Host preremove")
+	post := writeFixture(t, "post-remove.bat", "@echo postremove")
+	info.Scripts.PreRemove = pre
+	info.Scripts.PostRemove = post
+	info.EXE.ConfigPath = `%APPDATA%\TestApp`
+
+	b := build(t, info)
+	var manifest exeformat.Manifest
+	require.NoError(t, json.Unmarshal(readZip(t, b.zip, exeformat.ManifestName), &manifest))
+	assert.Equal(t, `%APPDATA%\TestApp`, manifest.ConfigPath)
+	require.NotNil(t, manifest.PreRemove)
+	require.NotNil(t, manifest.PostRemove)
+	assert.Equal(t, ".ps1", manifest.PreRemove.Ext)
+	assert.Equal(t, ".bat", manifest.PostRemove.Ext)
+	assert.Equal(t, append([]byte{0xef, 0xbb, 0xbf}, []byte("Write-Host preremove")...), readZip(t, b.zip, manifest.PreRemove.Path))
+	assert.Equal(t, []byte("@echo postremove"), readZip(t, b.zip, manifest.PostRemove.Path))
+
+	bad := exampleInfo(t)
+	bad.EXE.ConfigPath = `relative\config`
+	var buf bytes.Buffer
+	assert.Error(t, exe.Default.Package(bad, &buf))
+}
+
 func TestPackageReproducible(t *testing.T) {
 	info := exampleInfo(t)
 	mtime := time.Unix(1700000000, 0).UTC()

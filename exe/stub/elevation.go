@@ -39,7 +39,7 @@ type shellExecuteInfo struct {
 const (
 	seeMaskNoCloseProcess = 0x00000040
 	seeMaskNoAsync        = 0x00000100
-	swHide                = 0
+	swShowNormal          = 1
 	infinite              = 0xFFFFFFFF
 	errorCancelled        = 1223
 )
@@ -67,7 +67,7 @@ func relaunchElevated() (int, error) {
 		lpVerb:       verb,
 		lpFile:       file,
 		lpParameters: params,
-		nShow:        swHide,
+		nShow:        swShowNormal,
 	}
 	info.cbSize = uint32(unsafe.Sizeof(info))
 	shell32 := syscall.NewLazyDLL("shell32.dll")

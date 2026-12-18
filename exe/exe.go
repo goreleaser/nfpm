@@ -101,9 +101,6 @@ func warnUnsupported(info *nfpm.Info) {
 		len(info.Conflicts) > 0 || len(info.Replaces) > 0 || len(info.Provides) > 0 {
 		log.Printf("warning: exe installers do not record package relationships; depends, recommends, suggests, conflicts, replaces, and provides are ignored")
 	}
-	if info.Scripts.PreRemove != "" || info.Scripts.PostRemove != "" {
-		log.Printf("warning: exe installers have no uninstall hook; preremove and postremove are ignored")
-	}
 }
 
 type entry struct {
@@ -284,6 +281,21 @@ func (*EXE) Package(info *nfpm.Info, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	preRemove, err := loadScript("preremove", info.Scripts.PreRemove)
+	if err != nil {
+		return err
+	}
+	postRemove, err := loadScript("postremove", info.Scripts.PostRemove)
+	if err != nil {
+		return err
+	}
+	configPath := ""
+	if strings.TrimSpace(info.EXE.ConfigPath) != "" {
+		configPath, err = exeformat.ValidateConfigPath(info.EXE.ConfigPath)
+		if err != nil {
+			return fmt.Errorf("package exe.config_path %q: %w", info.EXE.ConfigPath, err)
+		}
+	}
 
 	stub, err := buildStub(arch)
 	if err != nil {
@@ -320,6 +332,7 @@ func (*EXE) Package(info *nfpm.Info, w io.Writer) error {
 		InstallDir:      installDir,
 		PerUser:         info.EXE.PerUser,
 		Icon:            hasIcon,
+		ConfigPath:      configPath,
 		Shortcuts:       shortcuts,
 	}
 	if pre != nil {
@@ -328,6 +341,12 @@ func (*EXE) Package(info *nfpm.Info, w io.Writer) error {
 	if post != nil {
 		manifest.PostInstall = post.script
 	}
+	if preRemove != nil {
+		manifest.PreRemove = preRemove.script
+	}
+	if postRemove != nil {
+		manifest.PostRemove = postRemove.script
+	}
 	mtime := modtime.Get(info.MTime)
 
 	if _, err := w.Write(stub); err != nil {
@@ -335,7 +354,7 @@ func (*EXE) Package(info *nfpm.Info, w io.Writer) error {
 	}
 	cw := &countingWriter{w: w}
 	zw := zip.NewWriter(cw)
-	if err := writeArchive(zw, entries, pre, post, manifest, mtime); err != nil {
+	if err := writeArchive(zw, entries, pre, post, preRemove, postRemove, manifest, mtime); err != nil {
 		_ = zw.Close()
 		return err
 	}
@@ -364,7 +383,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 func writeArchive(
 	zw *zip.Writer,
 	entries []entry,
-	pre, post *scriptPayload,
+	pre, post, preRemove, postRemove *scriptPayload,
 	manifest exeformat.Manifest,
 	mtime time.Time,
 ) error {
@@ -375,7 +394,7 @@ func writeArchive(
 	if err := writeZipBytes(zw, exeformat.ManifestName, manifestBytes, mtime, 0o644); err != nil {
 		return err
 	}
-	for _, script := range []*scriptPayload{pre, post} {
+	for _, script := range []*scriptPayload{pre, post, preRemove, postRemove} {
 		if script == nil {
 			continue
 		}

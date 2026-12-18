@@ -701,6 +701,7 @@ type EXE struct {
 	Icon        string        `yaml:"icon,omitempty" json:"icon,omitempty" jsonschema:"title=path to the .ico icon embedded in the installer executable"`
 	DisplayName string        `yaml:"display_name,omitempty" json:"display_name,omitempty" jsonschema:"title=Add/Remove Programs display name,description=defaults to the package name"`
 	Publisher   string        `yaml:"publisher,omitempty" json:"publisher,omitempty" jsonschema:"title=publisher shown in Add/Remove Programs,description=defaults to the vendor or maintainer"`
+	ConfigPath  string        `yaml:"config_path,omitempty" json:"config_path,omitempty" jsonschema:"title=optional configuration location to offer for removal during uninstall,description=absolute Windows path or %ENVVAR%\\subpath; the uninstaller shows a checkbox to delete it"`
 	Shortcuts   []EXEShortcut `yaml:"shortcuts,omitempty" json:"shortcuts,omitempty" jsonschema:"title=shortcuts to create"`
 }
 

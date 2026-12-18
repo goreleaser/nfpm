@@ -26,19 +26,28 @@ func main() {
 	quiet := false
 	elevatedFlagSeen := false
 	uninstallMode := false
+	removeConfig := false
 	for _, arg := range os.Args[1:] {
 		switch strings.ToLower(arg) {
 		case "/quiet", "/qn", "/s", "-quiet", "--quiet":
 			quiet = true
 		case "/uninstall", "-uninstall", "--uninstall":
 			uninstallMode = true
+		case "/remove-config", "-remove-config", "--remove-config":
+			removeConfig = true
 		case elevatedFlag:
 			elevatedFlagSeen = true
 		}
 	}
-	code, err := run(quiet, elevatedFlagSeen, uninstallMode)
+	code, err := run(quiet, elevatedFlagSeen, uninstallMode, removeConfig)
 	if err != nil {
-		reportError(quiet, err)
+		if errors.Is(err, errCancelled) {
+			if !quiet {
+				msgBox("Installation cancelled", "The installation was cancelled and all changes were rolled back.", 0x40)
+			}
+		} else {
+			reportError(quiet, err)
+		}
 		if code == 0 {
 			code = 1
 		}
@@ -51,18 +60,18 @@ func reportError(quiet bool, err error) {
 		fmt.Fprintf(os.Stderr, "nfpm installer error: %v\n", err)
 		return
 	}
-	msgBox("nfpm installer error", err.Error())
+	msgBox("nfpm installer error", err.Error(), 0x10)
 }
 
-func msgBox(title, text string) {
+func msgBox(title, text string, flags uintptr) {
 	user32 := syscall.NewLazyDLL("user32.dll")
 	proc := user32.NewProc("MessageBoxW")
 	t, _ := syscall.UTF16PtrFromString(title)
 	m, _ := syscall.UTF16PtrFromString(text)
-	_, _, _ = proc.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x10)
+	_, _, _ = proc.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), flags)
 }
 
-func run(quiet, elevatedFlagSeen, uninstallMode bool) (int, error) {
+func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 1, err
@@ -98,13 +107,57 @@ func run(quiet, elevatedFlagSeen, uninstallMode bool) (int, error) {
 		}
 		return relaunchElevated()
 	}
+	var prog *progressUI
+	if !quiet {
+		displayName := manifest.DisplayName
+		if displayName == "" {
+			displayName = manifest.Name
+		}
+		title := displayName
+		if uninstallMode {
+			title += " Uninstall"
+		} else {
+			title += " Setup"
+		}
+		target, rootErr := resolveRoot(manifest, prepared.installDir)
+		if rootErr != nil {
+			target = prepared.installDir
+		}
+		if uninstallMode {
+			welcome := fmt.Sprintf(
+				"This will uninstall %s %s from:\n\n%s",
+				displayName, manifest.Version, target,
+			)
+			checkboxText := ""
+			if prepared.configPath != "" {
+				display := prepared.configPath
+				if expanded, err := expandConfigPath(prepared.configPath); err == nil {
+					display = expanded
+				}
+				welcome += fmt.Sprintf("\n\nConfiguration data is stored at:\n%s", display)
+				checkboxText = "Remove configuration data"
+			}
+			prog = startProgress(title, welcome, "Uninstall", checkboxText, removeConfigFlag, false)
+		} else {
+			welcome := fmt.Sprintf(
+				"This will install %s %s into:\n\n%s\n\nClick Install to continue, or Cancel to exit.",
+				displayName, manifest.Version, target,
+			)
+			prog = startProgress(title, welcome, "Install", "", false, true)
+		}
+		defer prog.close()
+	}
+	if !prog.waitStart() {
+		return 0, nil
+	}
 	if uninstallMode {
-		if err := uninstall(manifest, prepared); err != nil {
+		removeConfig := removeConfigFlag || prog.removeConfigRequested()
+		if err := uninstall(manifest, prepared, prog, removeConfig); err != nil {
 			return 1, err
 		}
 		return 0, nil
 	}
-	if err := install(manifest, prepared); err != nil {
+	if err := install(manifest, prepared, prog); err != nil {
 		return 1, err
 	}
 	return 0, nil
