@@ -174,12 +174,7 @@ func collectEntries(info *nfpm.Info) ([]entry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("package contents destination %q must be a relative path inside the install folder: %w", content.Destination, err)
 		}
-		lower := strings.ToLower(clean)
-		scriptsPrefix := strings.ToLower(exeformat.ScriptsDir)
-		if lower == strings.ToLower(exeformat.ManifestName) ||
-			lower == strings.ToLower(exeformat.StateName) ||
-			lower == strings.ToLower(exeformat.UninstallerName) ||
-			lower == scriptsPrefix || strings.HasPrefix(lower, scriptsPrefix+"/") {
+		if exeformat.IsReservedPath(clean) {
 			return nil, fmt.Errorf("package contents destination %q uses a path reserved for installer metadata", content.Destination)
 		}
 		if !isDir && content.Source == "" {

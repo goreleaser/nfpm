@@ -30,6 +30,21 @@ const StateName = ".nfpm-state.json"
 // ScriptsDir is the archive directory reserved for bundled maintainer scripts.
 const ScriptsDir = ".nfpm-scripts"
 
+// IsReservedPath reports whether a clean relative path collides with installer
+// metadata files or the reserved scripts directory, including descendants
+// such as "uninstall.exe/child.txt".
+func IsReservedPath(rel string) bool {
+	lower := strings.ToLower(rel)
+	for _, name := range []string{ManifestName, StateName, UninstallerName} {
+		name = strings.ToLower(name)
+		if lower == name || strings.HasPrefix(lower, name+"/") {
+			return true
+		}
+	}
+	scripts := strings.ToLower(ScriptsDir)
+	return lower == scripts || strings.HasPrefix(lower, scripts+"/")
+}
+
 // UninstallerName is the copy of the installer kept inside the install folder
 // and registered as the Windows uninstall command.
 const UninstallerName = "uninstall.exe"

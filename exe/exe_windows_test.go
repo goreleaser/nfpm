@@ -285,7 +285,9 @@ func TestWindowsInstallerNonASCIIPowerShellHook(t *testing.T) {
 	env := map[string]string{"LOCALAPPDATA": localAppData}
 	cleanupInstall(t, root, env)
 	script := `$p = Join-Path $env:NFPM_INSTALL_DIR 'café.txt'
-if (-not (Test-Path -LiteralPath $p)) { exit 4 }`
+if (-not (Test-Path -LiteralPath $p)) { exit 4 }
+$hook = Join-Path $env:NFPM_INSTALL_DIR 'hook-ü.txt'
+[System.IO.File]::WriteAllText($hook, 'café', (New-Object System.Text.UTF8Encoding($false)))`
 	installer := buildTestInstallerInDir(t, true, "Café App", map[string]string{
 		"café.txt": "café",
 	}, script)
@@ -408,7 +410,7 @@ func TestWindowsInstallerShortcutsAndUninstall(t *testing.T) {
 	shortcutPath := state.Shortcuts[0]
 	t.Cleanup(func() { _ = os.Remove(shortcutPath) })
 	assert.True(t, filepath.IsAbs(shortcutPath))
-	assert.True(t, strings.HasSuffix(strings.ToLower(shortcutPath), shortcutName+".lnk"))
+	assert.True(t, strings.EqualFold(filepath.Base(shortcutPath), shortcutName+".lnk"))
 	_, err := os.Stat(shortcutPath)
 	require.NoError(t, err, "shortcut should exist")
 
@@ -480,4 +482,83 @@ func TestWindowsInstallerIcon(t *testing.T) {
 	require.Equal(t, uintptr(2), count, "Windows must decode large and small icons from the installer")
 	require.NotZero(t, large)
 	require.NotZero(t, small)
+}
+
+func TestWindowsInstallerRejectsUnownedDestination(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppOwned")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	v1 := buildTestInstallerWith(t, "TestAppOwned", true, "TestAppOwned", map[string]string{"app.txt": "v1"}, "", nil)
+	require.Zero(t, runInstaller(t, v1, t.TempDir(), env, "/quiet"))
+	stateV1 := readFileString(t, filepath.Join(root, exeformat.StateName))
+	userFile := filepath.Join(root, "settings.json")
+	require.NoError(t, os.WriteFile(userFile, []byte("user settings"), 0o600))
+	t.Cleanup(func() { _ = os.Remove(userFile) })
+	v2 := buildTestInstallerWith(t, "TestAppOwned", true, "TestAppOwned", map[string]string{
+		"app.txt":       "v2",
+		"settings.json": "package default",
+	}, "", nil)
+	assert.NotZero(t, runInstaller(t, v2, t.TempDir(), env, "/quiet"))
+	assert.Equal(t, "user settings", readFileString(t, userFile))
+	assert.Equal(t, "v1", readFileString(t, filepath.Join(root, "app.txt")))
+	assert.Equal(t, stateV1, readFileString(t, filepath.Join(root, exeformat.StateName)))
+}
+
+func TestWindowsInstallerPreservesFileAtTrackedDirectory(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppDir")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	installer := buildTestInstallerWith(t, "TestAppDir", true, "TestAppDir", map[string]string{"app.txt": "v1"}, "",
+		func(info *nfpm.Info) {
+			info.Contents = append(info.Contents, &files.Content{Type: files.TypeDir, Destination: "/emptydir"})
+		})
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	userPath := filepath.Join(root, "emptydir")
+	_, err := os.Stat(userPath)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(userPath))
+	require.NoError(t, os.WriteFile(userPath, []byte("user data"), 0o600))
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	assert.Equal(t, "user data", readFileString(t, userPath))
+}
+
+func TestWindowsInstallerUninstallRetriesAfterPostRemoveFailure(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppRetry")
+	marker := filepath.Join(t.TempDir(), "postremove-marker")
+	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_RETRY_MARKER": marker}
+	cleanupInstall(t, root, env)
+	script := `if (-not (Test-Path -LiteralPath $env:NFPM_RETRY_MARKER)) {
+  Set-Content -LiteralPath $env:NFPM_RETRY_MARKER -Value 'first'
+  exit 1
+}
+exit 0`
+	installer := buildTestInstallerWith(t, "TestAppRetry", true, "TestAppRetry", map[string]string{"app.txt": "v1"}, "",
+		func(info *nfpm.Info) {
+			info.Scripts.PostRemove = writeTempScript(t, script)
+		})
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	assert.NotZero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppRetry`
+	_, ok := regQuery(t, regKey, "DisplayName")
+	assert.True(t, ok, "uninstall entry must remain available for retry")
+	_, err := os.Stat(filepath.Join(root, exeformat.StateName))
+	assert.NoError(t, err, "install state must remain available for retry")
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, err = os.Stat(root)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, ok = regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
 }

@@ -7,6 +7,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIsReservedPath(t *testing.T) {
+	for _, path := range []string{
+		"nfpm-manifest.json",
+		"nfpm-manifest.json/child.txt",
+		".nfpm-state.json",
+		".nfpm-state.json/child.txt",
+		"uninstall.exe",
+		"uninstall.exe/child.txt",
+		".nfpm-scripts",
+		".nfpm-scripts/preinstall.ps1",
+		"UNINSTALL.EXE/Child.txt",
+	} {
+		assert.True(t, IsReservedPath(path), path)
+	}
+	for _, path := range []string{
+		"app.exe",
+		"docs/uninstall.exe",
+		"data/.nfpm-state.json",
+		"scripts/preinstall.ps1",
+	} {
+		assert.False(t, IsReservedPath(path), path)
+	}
+}
+
 func TestValidateConfigPath(t *testing.T) {
 	tests := []struct {
 		name    string

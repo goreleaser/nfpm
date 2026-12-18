@@ -110,11 +110,7 @@ func preparePayload(zr *zip.Reader, m *exeformat.Manifest) (*preparedPayload, er
 		if err != nil {
 			return nil, fmt.Errorf("invalid payload path %q: %w", zf.Name, err)
 		}
-		reserved := strings.ToLower(clean)
-		scriptsPrefix := strings.ToLower(exeformat.ScriptsDir)
-		if reserved == strings.ToLower(exeformat.StateName) ||
-			reserved == strings.ToLower(exeformat.UninstallerName) ||
-			reserved == scriptsPrefix || strings.HasPrefix(reserved, scriptsPrefix+"/") {
+		if exeformat.IsReservedPath(clean) {
 			return nil, fmt.Errorf("payload path %q is reserved for installer metadata", zf.Name)
 		}
 		if isDir {
@@ -257,6 +253,60 @@ func loadState(root string, rootExists bool) (installState, bool, error) {
 		}
 	}
 	return st, true, nil
+}
+
+func checkOwnership(root string, rootExists bool, oldState installState, p *preparedPayload, shortcutPlans []shortcutPlan) error {
+	ownedFiles := make(map[string]bool, len(oldState.Files))
+	for _, rel := range oldState.Files {
+		ownedFiles[strings.ToLower(rel)] = true
+	}
+	ownedShortcuts := make(map[string]bool, len(oldState.Shortcuts))
+	for _, abs := range oldState.Shortcuts {
+		ownedShortcuts[strings.ToLower(abs)] = true
+	}
+	if rootExists {
+		checkFile := func(rel string) error {
+			abs := filepath.Join(root, filepath.FromSlash(rel))
+			info, err := os.Lstat(abs)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+			if ownedFiles[strings.ToLower(rel)] {
+				return nil
+			}
+			return fmt.Errorf("install destination %q already exists and is not owned by this package", rel)
+		}
+		for _, f := range p.files {
+			if err := checkFile(f.rel); err != nil {
+				return err
+			}
+		}
+		if err := checkFile(exeformat.UninstallerName); err != nil {
+			return err
+		}
+	}
+	for _, plan := range shortcutPlans {
+		info, err := os.Lstat(plan.abs)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return fmt.Errorf("shortcut destination %q is a directory", plan.abs)
+		}
+		if !ownedShortcuts[strings.ToLower(plan.abs)] {
+			return fmt.Errorf("shortcut destination %q already exists and is not owned by this package", plan.abs)
+		}
+	}
+	return nil
 }
 
 func checkDestinations(root string, rootExists bool, p *preparedPayload) error {
@@ -416,14 +466,8 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	if err != nil {
 		return err
 	}
-	for _, plan := range shortcutPlans {
-		info, err := os.Lstat(plan.abs)
-		if err == nil && info.IsDir() {
-			return fmt.Errorf("shortcut destination %q is a directory", plan.abs)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err := checkOwnership(root, rootExists, oldState, p, shortcutPlans); err != nil {
+		return err
 	}
 
 	totalSteps := len(p.files)*2 + len(shortcutPlans) + 5
@@ -760,7 +804,12 @@ func removeEmptyDirs(root string, dirs map[string]bool) {
 		return list[i] > list[j]
 	})
 	for _, dir := range list {
-		_ = os.Remove(filepath.Join(root, filepath.FromSlash(dir)))
+		abs := filepath.Join(root, filepath.FromSlash(dir))
+		info, err := os.Lstat(abs)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_ = os.Remove(abs)
 	}
 }
 

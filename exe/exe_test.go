@@ -199,6 +199,25 @@ func boolToInt(v bool) int {
 	return 0
 }
 
+func TestPackageRejectsReservedMetadataDescendants(t *testing.T) {
+	for _, dest := range []string{
+		"/uninstall.exe/child.txt",
+		"/.nfpm-state.json/child.txt",
+		"/nfpm-manifest.json/child.txt",
+		"/.nfpm-scripts/sub/script.txt",
+	} {
+		t.Run(dest, func(t *testing.T) {
+			info := exampleInfo(t)
+			src := writeFixture(t, "child.txt", "child")
+			info.Contents = files.Contents{{Source: src, Destination: dest}}
+			var buf bytes.Buffer
+			err := exe.Default.Package(info, &buf)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "reserved for installer metadata")
+		})
+	}
+}
+
 func TestPackageUninstallScriptsAndConfigPath(t *testing.T) {
 	info := exampleInfo(t)
 	pre := writeFixture(t, "pre-remove.ps1", "Write-Host preremove")

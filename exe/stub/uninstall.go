@@ -127,15 +127,6 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 				return err
 			}
 		}
-		step("Removing uninstall entry")
-		if err := deleteUninstallEntry(m); err != nil {
-			return err
-		}
-		step("Removing install state")
-		statePath := filepath.Join(root, exeformat.StateName)
-		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 		step("Cleaning up folders")
 		dirs := map[string]bool{}
 		for _, dir := range state.Dirs {
@@ -153,6 +144,17 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			if err := runScript(p.postRemove, m.PostRemove.Ext, root, prog); err != nil {
 				return fmt.Errorf("postremove script: %w", err)
 			}
+		}
+		// Keep the uninstall entry and state until every removal step has
+		// succeeded so Apps & Features can retry a partially failed uninstall.
+		step("Removing uninstall entry")
+		if err := deleteUninstallEntry(m); err != nil {
+			return err
+		}
+		step("Removing install state")
+		statePath := filepath.Join(root, exeformat.StateName)
+		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		if selfOwned {
 			step("Finishing uninstall")
@@ -189,10 +191,6 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			return err
 		}
 	}
-	step("Removing uninstall entry")
-	if err := deleteUninstallEntry(m); err != nil {
-		return err
-	}
 	if configPath != "" {
 		step("Removing configuration data")
 		if err := os.RemoveAll(configPath); err != nil {
@@ -204,6 +202,12 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 		if err := runScript(p.postRemove, m.PostRemove.Ext, root, prog); err != nil {
 			return fmt.Errorf("postremove script: %w", err)
 		}
+	}
+	// Keep the uninstall entry until every removal step has succeeded so
+	// Apps & Features can retry a partially failed uninstall.
+	step("Removing uninstall entry")
+	if err := deleteUninstallEntry(m); err != nil {
+		return err
 	}
 	if selfOwned {
 		step("Finishing uninstall")

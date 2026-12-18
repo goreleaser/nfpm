@@ -47,13 +47,14 @@ const (
 // relaunchElevated re-runs this installer through the UAC prompt and waits
 // for it to finish, propagating its exit code. This keeps per-user installs
 // non-elevating while per-machine installs request elevation explicitly.
-func relaunchElevated() (int, error) {
+func relaunchElevated(extraArgs ...string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 1, err
 	}
-	args := make([]string, 0, len(os.Args))
+	args := make([]string, 0, len(os.Args)+len(extraArgs)+1)
 	args = append(args, os.Args[1:]...)
+	args = append(args, extraArgs...)
 	args = append(args, elevatedFlag)
 	quoted := make([]string, len(args))
 	for i, arg := range args {

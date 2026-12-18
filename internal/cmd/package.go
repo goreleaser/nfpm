@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,27 +106,34 @@ func doPackage(configPath, target, packager string) error {
 
 	info.Target = target
 
-	// Resolve globs and trees before creating the destination file so a glob
-	// cannot pick up the package being written (or the temporary output).
+	// Expand a copy of the inputs only to detect target/input aliases before
+	// packaging. The packager receives the original contents so it can apply
+	// its own format-specific preparation exactly once.
+	preflightPackager := packager
+	if packager == "srpm" {
+		preflightPackager = "rpm"
+	}
 	expanded, err := files.PrepareForPackager(
 		info.Contents,
 		info.Umask,
-		packager,
+		preflightPackager,
 		info.DisableGlobbing,
 		info.MTime,
 	)
 	if err != nil {
 		return err
 	}
-	info.Contents = expanded
-	if err := ensureTargetNotInput(target, info.Contents); err != nil {
+	if err := ensureTargetNotInput(target, expanded); err != nil {
 		return err
 	}
 
-	f, tmpName, err := createTempTarget(target)
+	// Write to a temporary file outside the input set so globs performed by
+	// the packager cannot include the output being produced.
+	f, err := os.CreateTemp("", "nfpm-package-*")
 	if err != nil {
 		return err
 	}
+	tmpName := f.Name()
 	cleanup := func() {
 		_ = f.Close()
 		_ = os.Remove(tmpName)
@@ -138,11 +146,76 @@ func doPackage(configPath, target, packager string) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := commitOutput(tmpName, target); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
 	fmt.Printf("created package: %s\n", target)
+	return nil
+}
+
+// resolveWriteTarget follows symlinks so writing an existing symlink target
+// replaces its referent and keeps the link intact, matching os.Create.
+func resolveWriteTarget(target string) string {
+	resolved := target
+	for range 40 {
+		info, err := os.Lstat(resolved)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return resolved
+		}
+		link, err := os.Readlink(resolved)
+		if err != nil {
+			return resolved
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(resolved), link)
+		}
+		resolved = filepath.Clean(link)
+	}
+	return resolved
+}
+
+// commitOutput moves the finished temporary package onto the target. It first
+// tries a same-filesystem rename and falls back to staging a temporary file in
+// the target directory when the temporary output lives on another filesystem.
+func commitOutput(tmpName, target string) error {
+	writeTarget := resolveWriteTarget(target)
+	if err := os.Rename(tmpName, writeTarget); err == nil {
+		return nil
+	}
+	stagedF, stagedName, err := createTempTarget(writeTarget)
+	if err != nil {
+		return err
+	}
+	removeStaged := func() {
+		_ = stagedF.Close()
+		_ = os.Remove(stagedName)
+	}
+	in, err := os.Open(tmpName)
+	if err != nil {
+		removeStaged()
+		return err
+	}
+	_, copyErr := io.Copy(stagedF, in)
+	closeInErr := in.Close()
+	closeOutErr := stagedF.Close()
+	if copyErr != nil {
+		_ = os.Remove(stagedName)
+		return copyErr
+	}
+	if closeInErr != nil {
+		_ = os.Remove(stagedName)
+		return closeInErr
+	}
+	if closeOutErr != nil {
+		_ = os.Remove(stagedName)
+		return closeOutErr
+	}
+	if err := os.Rename(stagedName, writeTarget); err != nil {
+		_ = os.Remove(stagedName)
+		return err
+	}
+	_ = os.Remove(tmpName)
 	return nil
 }
 

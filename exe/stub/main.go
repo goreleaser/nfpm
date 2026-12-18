@@ -20,14 +20,19 @@ import (
 	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 )
 
-const elevatedFlag = "--nfpm-elevated"
+const (
+	elevatedFlag           = "--nfpm-elevated"
+	elevatedConfigPathFlag = "--nfpm-config-path"
+)
 
 func main() {
 	quiet := false
 	elevatedFlagSeen := false
 	uninstallMode := false
 	removeConfig := false
-	for _, arg := range os.Args[1:] {
+	configPathOverride := ""
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
 		switch strings.ToLower(arg) {
 		case "/quiet", "/qn", "/s", "-quiet", "--quiet":
 			quiet = true
@@ -37,9 +42,14 @@ func main() {
 			removeConfig = true
 		case elevatedFlag:
 			elevatedFlagSeen = true
+		case elevatedConfigPathFlag:
+			if i+1 < len(os.Args) {
+				i++
+				configPathOverride = os.Args[i]
+			}
 		}
 	}
-	code, err := run(quiet, elevatedFlagSeen, uninstallMode, removeConfig)
+	code, err := run(quiet, elevatedFlagSeen, uninstallMode, removeConfig, configPathOverride)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			if !quiet {
@@ -71,7 +81,7 @@ func msgBox(title, text string, flags uintptr) {
 	_, _, _ = proc.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), flags)
 }
 
-func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool) (int, error) {
+func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool, configPathOverride string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 1, err
@@ -101,11 +111,28 @@ func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool) (int, er
 	if err != nil {
 		return 1, err
 	}
+	if configPathOverride != "" {
+		cleaned, err := exeformat.ValidateConfigPath(configPathOverride)
+		if err != nil {
+			return 1, fmt.Errorf("elevated configuration path: %w", err)
+		}
+		prepared.configPath = cleaned
+	}
 	if !manifest.PerUser && !isElevated() {
 		if elevatedFlagSeen {
 			return 1, errors.New("installer is not running elevated")
 		}
-		return relaunchElevated()
+		var extra []string
+		if uninstallMode && prepared.configPath != "" {
+			expanded, err := expandConfigPath(prepared.configPath)
+			if err != nil {
+				// Do not let the elevated process expand this against a
+				// different account's profile.
+				expanded = `%NFPM_UNRESOLVED_CONFIG_PATH%\unavailable`
+			}
+			extra = append(extra, elevatedConfigPathFlag, expanded)
+		}
+		return relaunchElevated(extra...)
 	}
 	var prog *progressUI
 	if !quiet {
