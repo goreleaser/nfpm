@@ -95,19 +95,34 @@ func validatePathTree(info *nfpm.Info, filePaths map[string]string) error {
 	return nil
 }
 
+// validateInstallDir accepts a folder name or a relative folder path such as
+// "Company\Product" for msi.install_dir. Characters Windows does not allow in
+// a folder name are left to the MSI compiler, which reports them per segment.
+func validateInstallDir(info *nfpm.Info) error {
+	segments := installDirSegments(info)
+	if len(segments) == 0 {
+		return fmt.Errorf("package msi.install_dir %q must name a folder", info.MSI.InstallDir)
+	}
+	for _, seg := range segments {
+		if seg == "." || seg == ".." || strings.Contains(seg, ":") {
+			return fmt.Errorf(
+				"package msi.install_dir %q must be a folder name or a relative path such as %q, "+
+					"created under Program Files (or %%LOCALAPPDATA%%\\Programs for per-user installs)",
+				info.MSI.InstallDir, `Company\Product`)
+		}
+	}
+	return nil
+}
+
 // mapPackageDestination routes the product's explicit Program Files subtree
 // through INSTALLFOLDER too. This gives its files, shortcuts, service and
 // registry references the same target when an installer redirects the folder.
 func mapPackageDestination(info *nfpm.Info, dest string) (root, defaultDir, rel string) {
 	root, defaultDir, rel = mapDestination(dest, is64bit(info.Arch))
-	productRoot := "ProgramFilesFolder"
-	if is64bit(info.Arch) {
-		productRoot = "ProgramFiles64Folder"
-	}
-	if !info.MSI.PerUser && root == productRoot {
-		parts := strings.SplitN(rel, "/", 2)
-		if len(parts) == 2 && strings.EqualFold(parts[0], info.MSI.InstallDir) {
-			return installFolder, "", parts[1]
+	if !info.MSI.PerUser && root == programFilesFolder(info) {
+		dir := installDirPath(info)
+		if len(rel) > len(dir) && rel[len(dir)] == '/' && strings.EqualFold(rel[:len(dir)], dir) {
+			return installFolder, "", rel[len(dir)+1:]
 		}
 	}
 	return root, defaultDir, rel

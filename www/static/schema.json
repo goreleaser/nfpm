@@ -722,7 +722,7 @@
 					"install_dir": {
 						"type": "string",
 						"title": "default install folder name",
-						"description": "created under Program Files (or the user's local app data for per-user installs); defaults to the product name"
+						"description": "created under Program Files (or the user's local app data for per-user installs); a relative path such as Company\\Product nests it; defaults to the product name"
 					},
 					"per_user": {
 						"type": "boolean",

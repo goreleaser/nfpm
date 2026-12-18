@@ -835,6 +835,8 @@ msi:
   # created under Program Files (the 64-bit one for 64-bit packages) for
   # per-machine installs and under %LOCALAPPDATA%\Programs for per-user
   # installs; users can redirect it with `msiexec INSTALLFOLDER=...`.
+  # A relative path such as `My Company\My Application` (`\` or `/`) nests
+  # the install folder, for example `C:\Program Files\My Company\My Application`.
   # The chosen target is saved under a package-owned registry key and recovered
   # before costing during upgrades/maintenance/uninstall. An explicit new
   # INSTALLFOLDER wins. Older packages without this state need the original
