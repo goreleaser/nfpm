@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	elevatedFlag           = "--nfpm-elevated"
-	elevatedConfigPathFlag = "--nfpm-config-path"
+	elevatedFlag                  = "--nfpm-elevated"
+	elevatedInitiatingProfileFlag = "--nfpm-initiating-profile"
 )
 
 func main() {
@@ -30,7 +30,7 @@ func main() {
 	elevatedFlagSeen := false
 	uninstallMode := false
 	removeConfig := false
-	configPathOverride := ""
+	initiatingProfile := ""
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
 		switch strings.ToLower(arg) {
@@ -42,14 +42,14 @@ func main() {
 			removeConfig = true
 		case elevatedFlag:
 			elevatedFlagSeen = true
-		case elevatedConfigPathFlag:
+		case elevatedInitiatingProfileFlag:
 			if i+1 < len(os.Args) {
 				i++
-				configPathOverride = os.Args[i]
+				initiatingProfile = os.Args[i]
 			}
 		}
 	}
-	code, err := run(quiet, elevatedFlagSeen, uninstallMode, removeConfig, configPathOverride)
+	code, err := run(quiet, elevatedFlagSeen, uninstallMode, removeConfig, initiatingProfile)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			if !quiet {
@@ -81,7 +81,7 @@ func msgBox(title, text string, flags uintptr) {
 	_, _, _ = proc.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), flags)
 }
 
-func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool, configPathOverride string) (int, error) {
+func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool, initiatingProfile string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 1, err
@@ -111,12 +111,15 @@ func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool, configPa
 	if err != nil {
 		return 1, err
 	}
-	if configPathOverride != "" {
-		cleaned, err := exeformat.ValidateConfigPath(configPathOverride)
-		if err != nil {
-			return 1, fmt.Errorf("elevated configuration path: %w", err)
+	// Profile-relative cleanup must run against the initiating account's
+	// profile. When UAC elevated into a different account, disable the
+	// manifest's config cleanup instead of expanding it in the admin profile.
+	// The path itself always comes from the signed package manifest.
+	if elevatedFlagSeen && uninstallMode && prepared.configPath != "" {
+		currentProfile := os.Getenv("USERPROFILE")
+		if initiatingProfile == "" || currentProfile == "" || !samePath(initiatingProfile, currentProfile) {
+			prepared.configPath = ""
 		}
-		prepared.configPath = cleaned
 	}
 	if !manifest.PerUser && !isElevated() {
 		if elevatedFlagSeen {
@@ -124,13 +127,7 @@ func run(quiet, elevatedFlagSeen, uninstallMode, removeConfigFlag bool, configPa
 		}
 		var extra []string
 		if uninstallMode && prepared.configPath != "" {
-			expanded, err := expandConfigPath(prepared.configPath)
-			if err != nil {
-				// Do not let the elevated process expand this against a
-				// different account's profile.
-				expanded = `%NFPM_UNRESOLVED_CONFIG_PATH%\unavailable`
-			}
-			extra = append(extra, elevatedConfigPathFlag, expanded)
+			extra = append(extra, elevatedInitiatingProfileFlag, os.Getenv("USERPROFILE"))
 		}
 		return relaunchElevated(extra...)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/goreleaser/nfpm/v2"
@@ -127,13 +128,12 @@ func doPackage(configPath, target, packager string) error {
 		return err
 	}
 
-	// Write to a temporary file outside the input set so globs performed by
-	// the packager cannot include the output being produced.
-	f, err := os.CreateTemp("", "nfpm-package-*")
+	// Write to a temporary file outside the input set so globs and tree walks
+	// performed by the packager cannot include the output being produced.
+	f, tmpName, err := createStagingFile(info, target)
 	if err != nil {
 		return err
 	}
-	tmpName := f.Name()
 	cleanup := func() {
 		_ = f.Close()
 		_ = os.Remove(tmpName)
@@ -155,31 +155,70 @@ func doPackage(configPath, target, packager string) error {
 }
 
 // resolveWriteTarget follows symlinks so writing an existing symlink target
-// replaces its referent and keeps the link intact, matching os.Create.
-func resolveWriteTarget(target string) string {
-	resolved := target
-	for range 40 {
-		info, err := os.Lstat(resolved)
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			return resolved
+// replaces its referent and keeps the link intact, matching os.Create. Path
+// components are resolved in filesystem order (so e.g. "alias/../file" via a
+// symlinked alias is not collapsed lexically before resolution).
+func resolveWriteTarget(target string) (string, error) {
+	const maxSymlinks = 40
+	current := target
+	for range maxSymlinks {
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			dir, base := splitRawPath(current)
+			resolvedDir, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(resolvedDir, base), nil
 		}
-		link, err := os.Readlink(resolved)
 		if err != nil {
-			return resolved
+			return "", err
 		}
-		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(resolved), link)
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", err
+			}
+			return resolved, nil
 		}
-		resolved = filepath.Clean(link)
+		link, err := os.Readlink(current)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(link) {
+			current = link
+			continue
+		}
+		dir, _ := splitRawPath(current)
+		current = dir + string(filepath.Separator) + link
 	}
-	return resolved
+	return "", fmt.Errorf("too many levels of symbolic links resolving %q", target)
+}
+
+// splitRawPath splits a path at its last separator without cleaning or
+// collapsing any components.
+func splitRawPath(name string) (string, string) {
+	i := len(name) - 1
+	for i >= 0 && !os.IsPathSeparator(name[i]) {
+		i--
+	}
+	if i < 0 {
+		return ".", name
+	}
+	if i == 0 {
+		return name[:1], name[1:]
+	}
+	return name[:i], name[i+1:]
 }
 
 // commitOutput moves the finished temporary package onto the target. It first
 // tries a same-filesystem rename and falls back to staging a temporary file in
 // the target directory when the temporary output lives on another filesystem.
 func commitOutput(tmpName, target string) error {
-	writeTarget := resolveWriteTarget(target)
+	writeTarget, err := resolveWriteTarget(target)
+	if err != nil {
+		return err
+	}
 	if err := os.Rename(tmpName, writeTarget); err == nil {
 		return nil
 	}
@@ -243,8 +282,10 @@ func ensureTargetNotInput(target string, contents files.Contents) error {
 }
 
 func createTempTarget(target string) (*os.File, string, error) {
-	dir := filepath.Dir(target)
-	base := filepath.Base(target)
+	return createTempInDir(filepath.Dir(target), filepath.Base(target))
+}
+
+func createTempInDir(dir, base string) (*os.File, string, error) {
 	for range 100 {
 		var suffix [8]byte
 		if _, err := rand.Read(suffix[:]); err != nil {
@@ -259,5 +300,103 @@ func createTempTarget(target string) (*os.File, string, error) {
 			return nil, "", err
 		}
 	}
-	return nil, "", fmt.Errorf("could not create a temporary output file for %q", target)
+	return nil, "", fmt.Errorf("could not create a temporary output file in %q", dir)
+}
+
+// createStagingFile creates the temporary package output in a directory that
+// is not inside any directory walked or globbed by the package contents.
+func createStagingFile(info *nfpm.Info, target string) (*os.File, string, error) {
+	roots := contentInputRoots(info)
+	candidates := []string{os.TempDir(), filepath.Dir(target)}
+	if cache, err := os.UserCacheDir(); err == nil {
+		candidates = append(candidates, cache)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, home)
+	}
+	seen := map[string]bool{}
+	var lastErr error
+	for _, candidate := range candidates {
+		abs, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		if seen[abs] {
+			continue
+		}
+		seen[abs] = true
+		unsafe := false
+		for _, root := range roots {
+			if pathWithin(abs, root) {
+				unsafe = true
+				break
+			}
+		}
+		if unsafe {
+			continue
+		}
+		f, name, err := createTempInDir(abs, "nfpm-package")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return f, name, nil
+	}
+	if lastErr != nil {
+		return nil, "", fmt.Errorf("creating temporary output outside package inputs: %w", lastErr)
+	}
+	return nil, "", errors.New("could not find a temporary directory outside package inputs")
+}
+
+func contentInputRoots(info *nfpm.Info) []string {
+	roots := make([]string, 0, len(info.Contents))
+	addDir := func(dir string) {
+		if dir == "" {
+			return
+		}
+		abs, err := filepath.Abs(dir)
+		if err == nil {
+			roots = append(roots, abs)
+		}
+	}
+	for _, c := range info.Contents {
+		if c == nil || c.Source == "" {
+			continue
+		}
+		switch c.Type {
+		case files.TypeTree, files.TypeConfigTree, files.TypeConfigNoReplaceTree, files.TypeConfigMissingOKTree:
+			addDir(c.Source)
+		case files.TypeRPMGhost, files.TypeSymlink, files.TypeDir, files.TypeImplicitDir:
+			continue
+		}
+		if !info.DisableGlobbing {
+			if i := strings.IndexAny(c.Source, "*?[{\\"); i >= 0 {
+				prefix := c.Source[:i]
+				dir := filepath.Dir(prefix)
+				if dir == "" {
+					dir = "."
+				}
+				addDir(dir)
+				continue
+			}
+		}
+		if st, err := os.Stat(c.Source); err == nil && st.IsDir() {
+			addDir(c.Source)
+		}
+	}
+	return roots
+}
+
+func pathWithin(dir, root string) bool {
+	dir = filepath.Clean(dir)
+	root = filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+		root = strings.ToLower(root)
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

@@ -77,6 +77,9 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	if err != nil {
 		return err
 	}
+	if stateExists && !strings.EqualFold(state.Name, m.Name) {
+		return fmt.Errorf("install folder %q is owned by package %q, not %q", root, state.Name, m.Name)
+	}
 	var configPath string
 	if removeConfig && p.configPath != "" {
 		configPath, err = resolveConfigPath(p.configPath, root)
@@ -147,13 +150,15 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 		}
 		// Keep the uninstall entry and state until every removal step has
 		// succeeded so Apps & Features can retry a partially failed uninstall.
-		step("Removing uninstall entry")
-		if err := deleteUninstallEntry(m); err != nil {
-			return err
-		}
+		// Remove the state first: if it is locked, the registry entry must stay
+		// so the retry command remains available.
 		step("Removing install state")
 		statePath := filepath.Join(root, exeformat.StateName)
 		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		step("Removing uninstall entry")
+		if err := deleteUninstallEntry(m); err != nil {
 			return err
 		}
 		if selfOwned {

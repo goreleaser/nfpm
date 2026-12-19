@@ -58,6 +58,7 @@ type preparedPayload struct {
 }
 
 type installState struct {
+	Name      string   `json:"name,omitempty"`
 	Files     []string `json:"files,omitempty"`
 	Dirs      []string `json:"dirs,omitempty"`
 	Shortcuts []string `json:"shortcuts,omitempty"`
@@ -459,6 +460,9 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	if err != nil {
 		return err
 	}
+	if oldStateExists && !strings.EqualFold(oldState.Name, m.Name) {
+		return fmt.Errorf("install folder %q is owned by package %q, not %q", root, oldState.Name, m.Name)
+	}
 	if err := checkDestinations(root, rootExists, p); err != nil {
 		return err
 	}
@@ -770,7 +774,7 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	sort.Strings(stateFiles)
 	sort.Strings(stateDirs)
 	sort.Strings(stateShortcuts)
-	if err := writeState(statePath, installState{Files: stateFiles, Dirs: stateDirs, Shortcuts: stateShortcuts}); err != nil {
+	if err := writeState(statePath, installState{Name: m.Name, Files: stateFiles, Dirs: stateDirs, Shortcuts: stateShortcuts}); err != nil {
 		return rollback(fmt.Errorf("writing install state: %w", err))
 	}
 

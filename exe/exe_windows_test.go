@@ -562,3 +562,100 @@ exit 0`
 	_, ok = regQuery(t, regKey, "DisplayName")
 	assert.False(t, ok)
 }
+
+func TestWindowsInstallerRejectsDifferentPackageInInstallDir(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "SharedInstallDir")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	first := buildTestInstallerWith(t, "FirstPkg", true, "SharedInstallDir", map[string]string{"first.txt": "first"}, "", nil)
+	require.Zero(t, runInstaller(t, first, t.TempDir(), env, "/quiet"))
+	stateFirst := readFileString(t, filepath.Join(root, exeformat.StateName))
+	const firstKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\FirstPkg`
+	_, ok := regQuery(t, firstKey, "DisplayName")
+	require.True(t, ok, "first package uninstall entry should exist")
+	second := buildTestInstallerWith(t, "SecondPkg", true, "SharedInstallDir", map[string]string{"second.txt": "second"}, "", nil)
+	assert.NotZero(t, runInstaller(t, second, t.TempDir(), env, "/quiet"))
+	assert.Equal(t, "first", readFileString(t, filepath.Join(root, "first.txt")))
+	_, err := os.Stat(filepath.Join(root, "second.txt"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Equal(t, stateFirst, readFileString(t, filepath.Join(root, exeformat.StateName)))
+	_, ok = regQuery(t, firstKey, "DisplayName")
+	assert.True(t, ok, "first package uninstall entry must remain intact")
+}
+
+func TestWindowsInstallerIgnoresConfigPathOverride(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppNoConfig")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	installer := buildTestInstallerWith(t, "TestAppNoConfig", true, "TestAppNoConfig", map[string]string{"app.txt": "app"}, "", nil)
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	otherDir := filepath.Join(t.TempDir(), "UnrelatedConfig")
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	otherFile := filepath.Join(otherDir, "keep.txt")
+	require.NoError(t, os.WriteFile(otherFile, []byte("keep"), 0o600))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet", "/remove-config", "--nfpm-config-path", otherDir))
+	assert.Equal(t, "keep", readFileString(t, otherFile))
+}
+
+func TestWindowsInstallerDisablesConfigCleanupForDifferentProfile(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppProfile")
+	configDir := filepath.Join(localAppData, "TestAppProfileCfg")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	t.Cleanup(func() { _ = os.RemoveAll(configDir) })
+	installer := buildTestInstallerWith(t, "TestAppProfile", true, "TestAppProfile", map[string]string{"app.txt": "app"}, "",
+		func(info *nfpm.Info) {
+			info.EXE.ConfigPath = `%LOCALAPPDATA%\TestAppProfileCfg`
+		})
+	require.NoError(t, os.MkdirAll(configDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "settings.txt"), []byte("settings"), 0o600))
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet", "/remove-config", "--nfpm-elevated", "--nfpm-initiating-profile", `C:\Users\OtherUser`))
+	assert.Equal(t, "settings", readFileString(t, filepath.Join(configDir, "settings.txt")))
+}
+
+func TestWindowsInstallerUninstallKeepsEntryWhenStateLocked(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppLocked")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	installer := buildTestInstallerWith(t, "TestAppLocked", true, "TestAppLocked", map[string]string{"app.txt": "app"}, "", nil)
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	statePath := filepath.Join(root, exeformat.StateName)
+	statePtr, err := windows.UTF16PtrFromString(statePath)
+	require.NoError(t, err)
+	handle, err := windows.CreateFile(statePtr, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	require.NoError(t, err)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = windows.CloseHandle(handle)
+		}
+	})
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	assert.NotZero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppLocked`
+	_, ok := regQuery(t, regKey, "DisplayName")
+	assert.True(t, ok, "uninstall entry must remain when state deletion fails")
+	_, err = os.Stat(statePath)
+	assert.NoError(t, err, "state must remain when deletion fails")
+	require.NoError(t, windows.CloseHandle(handle))
+	closed = true
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, err = os.Stat(root)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, ok = regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
+}

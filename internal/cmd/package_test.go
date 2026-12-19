@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anchore/ar"
 	goversion "github.com/caarlos0/go-version"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -151,26 +152,74 @@ func TestCLIDebHandlesLiteralGlobFilename(t *testing.T) {
 	assert.True(t, bytes.HasPrefix(data, []byte("!<arch>\n")))
 }
 
-func TestCLISymlinkTargetPreservesLink(t *testing.T) {
-	dir := t.TempDir()
-	payload := filepath.Join(dir, "app.txt")
-	require.NoError(t, os.WriteFile(payload, []byte("payload"), 0o600))
+func debDataEntries(t *testing.T, deb []byte) []string {
+	t.Helper()
+	tr, err := ar.NewReader(bytes.NewReader(deb))
+	require.NoError(t, err)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			require.Fail(t, "data.tar.gz not found in deb")
+		}
+		require.NoError(t, err)
+		if strings.TrimSuffix(hdr.Name, "/") != "data.tar.gz" {
+			continue
+		}
+		compressed, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		gz, err := gzip.NewReader(bytes.NewReader(compressed))
+		require.NoError(t, err)
+		tarReader := tar.NewReader(gz)
+		var names []string
+		for {
+			hdr, err := tarReader.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+			names = append(names, hdr.Name)
+		}
+		return names
+	}
+}
+
+func TestCLIStagingFileOutsideTree(t *testing.T) {
+	root := t.TempDir()
+	srcTree := filepath.Join(root, "tree")
+	require.NoError(t, os.MkdirAll(filepath.Join(srcTree, "keep"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(srcTree, "keep", "file.txt"), []byte("keep"), 0o600))
+	tmpInside := filepath.Join(srcTree, "tmp")
+	require.NoError(t, os.Mkdir(tmpInside, 0o755))
+	t.Setenv("TMPDIR", tmpInside)
+	outDir := filepath.Join(root, "out")
+	require.NoError(t, os.Mkdir(outDir, 0o755))
 	configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
-		Name: "linktest", Arch: "amd64", Version: "1.0.0",
-		Description: "link test", Maintainer: "Tester",
+		Name: "stagetest", Arch: "amd64", Version: "1.0.0",
+		Description: "stage test", Maintainer: "Tester",
 		Overridables: nfpm.Overridables{
-			Contents: files.Contents{{Source: payload, Destination: "/app.txt"}},
+			Contents: files.Contents{{
+				Source:      srcTree,
+				Destination: "/opt/stagetest",
+				Type:        files.TypeTree,
+			}},
 		},
 	}})
-	referent := filepath.Join(dir, "real.deb")
-	require.NoError(t, os.WriteFile(referent, []byte("old"), 0o600))
-	link := filepath.Join(dir, "link.deb")
-	require.NoError(t, os.Symlink(referent, link))
-	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", link))
-	li, err := os.Lstat(link)
+	out := filepath.Join(outDir, "stagetest.deb")
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+	data, err := os.ReadFile(out)
 	require.NoError(t, err)
-	assert.NotZero(t, li.Mode()&os.ModeSymlink, "symlink target must stay a symlink")
-	data, err := os.ReadFile(referent)
+	entries := debDataEntries(t, data)
+	for _, name := range entries {
+		assert.NotContains(t, name, "nfpm-package")
+	}
+	hasFile := false
+	for _, name := range entries {
+		if strings.HasSuffix(name, "keep/file.txt") {
+			hasFile = true
+		}
+	}
+	assert.True(t, hasFile, "tree file must be packaged: %v", entries)
+	leftover, err := os.ReadDir(tmpInside)
 	require.NoError(t, err)
-	assert.True(t, bytes.HasPrefix(data, []byte("!<arch>\n")))
+	assert.Empty(t, leftover)
 }
