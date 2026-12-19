@@ -57,18 +57,18 @@ func (*EXE) ConventionalExtension() string {
 }
 
 // packageVersion builds the full release identity. Pre-release, metadata, and
-// release use distinct markers so e.g. prerelease "1" and release "1" cannot
-// produce the same manifest version or file name.
+// release use distinct "@" markers that cannot appear in a semver version, so
+// explicit fields cannot collide with literal version text or each other.
 func packageVersion(info *nfpm.Info) string {
 	version := info.Version
 	if info.Prerelease != "" {
-		version += "-" + info.Prerelease
+		version += "@p." + info.Prerelease
 	}
 	if info.VersionMetadata != "" {
-		version += "+m." + info.VersionMetadata
+		version += "@m." + info.VersionMetadata
 	}
 	if info.Release != "" {
-		version += "+r." + info.Release
+		version += "@r." + info.Release
 	}
 	return version
 }
@@ -96,14 +96,7 @@ func validateInstallDir(dir string) (string, error) {
 	return clean, nil
 }
 
-func warnUnsupported(info *nfpm.Info) {
-	if len(info.Depends) > 0 || len(info.Recommends) > 0 || len(info.Suggests) > 0 ||
-		len(info.Conflicts) > 0 || len(info.Replaces) > 0 || len(info.Provides) > 0 {
-		log.Printf("warning: exe installers do not record package relationships; depends, recommends, suggests, conflicts, replaces, and provides are ignored")
-	}
-}
-
-type entry struct {
+type payloadEntry struct {
 	rel     string
 	content *files.Content
 }
@@ -142,9 +135,9 @@ func loadScript(field, srcPath string) (*scriptPayload, error) {
 	}, nil
 }
 
-// collectEntries validates contents and builds the zip entry list.
-func collectEntries(info *nfpm.Info) ([]entry, error) {
-	entries := make([]entry, 0, len(info.Contents))
+// collectEntries validates contents and builds the zip payload entry list.
+func collectEntries(info *nfpm.Info) ([]payloadEntry, error) {
+	entries := make([]payloadEntry, 0, len(info.Contents))
 	var treePaths []string
 	warnedConfig := false
 	for _, content := range info.Contents {
@@ -182,11 +175,11 @@ func collectEntries(info *nfpm.Info) ([]entry, error) {
 		}
 		if isDir {
 			treePaths = append(treePaths, clean+"/")
-			entries = append(entries, entry{rel: clean + "/", content: content})
+			entries = append(entries, payloadEntry{rel: clean + "/", content: content})
 			continue
 		}
 		treePaths = append(treePaths, clean)
-		entries = append(entries, entry{rel: clean, content: content})
+		entries = append(entries, payloadEntry{rel: clean, content: content})
 	}
 	if err := exeformat.ValidateTree(treePaths); err != nil {
 		return nil, fmt.Errorf("package contents: %w", err)
@@ -194,7 +187,7 @@ func collectEntries(info *nfpm.Info) ([]entry, error) {
 	return entries, nil
 }
 
-func buildShortcuts(info *nfpm.Info, entries []entry) ([]exeformat.Shortcut, error) {
+func buildShortcuts(info *nfpm.Info, entries []payloadEntry) ([]exeformat.Shortcut, error) {
 	installed := map[string]bool{}
 	for _, e := range entries {
 		if strings.HasSuffix(e.rel, "/") {
@@ -258,7 +251,6 @@ func (*EXE) Package(info *nfpm.Info, w io.Writer) error {
 	if err := nfpm.PrepareForPackager(info, packagerName); err != nil {
 		return err
 	}
-	warnUnsupported(info)
 
 	entries, err := collectEntries(info)
 	if err != nil {
@@ -377,7 +369,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 func writeArchive(
 	zw *zip.Writer,
-	entries []entry,
+	entries []payloadEntry,
 	pre, post, preRemove, postRemove *scriptPayload,
 	manifest exeformat.Manifest,
 	mtime time.Time,
@@ -432,7 +424,7 @@ func writeZipBytes(zw *zip.Writer, name string, data []byte, mtime time.Time, mo
 	return err
 }
 
-func writeZipFile(zw *zip.Writer, e entry, mtime time.Time) error {
+func writeZipFile(zw *zip.Writer, e payloadEntry, mtime time.Time) error {
 	mode := os.FileMode(0o644)
 	if e.content.FileInfo != nil && e.content.FileInfo.Mode != 0 {
 		mode = e.content.FileInfo.Mode

@@ -1003,7 +1003,9 @@ exe:
   # Optional .ico file embedded as the installer executable's icon resource
   # (and therefore also the uninstaller's). When set, shortcuts created by the
   # installer use this icon and the uninstall entry sets DisplayIcon to the
-  # uninstaller; without it shortcuts use the target file's icon.
+  # uninstaller. Without it, shortcuts use the target file's icon and
+  # DisplayIcon falls back to the first shortcut target with an icon-capable
+  # extension (.exe, .dll, .ico, .cpl, .scr), or the uninstaller if none.
   icon: ./assets/app.ico
 
   # Name shown in the Windows uninstall entry (defaults to the package name).

@@ -34,11 +34,11 @@ func main() {
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
 		switch strings.ToLower(arg) {
-		case "/quiet", "/qn", "/s", "-quiet", "--quiet":
+		case "/quiet", "/qn", "/s":
 			quiet = true
-		case "/uninstall", "-uninstall", "--uninstall":
+		case "/uninstall":
 			uninstallMode = true
-		case "/remove-config", "-remove-config", "--remove-config":
+		case "/remove-config":
 			removeConfig = true
 		case elevatedFlag:
 			elevatedFlagSeen = true

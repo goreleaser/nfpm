@@ -104,11 +104,6 @@ func ValidateConfigPath(raw string) (string, error) {
 		return "", errors.New("configuration path is empty")
 	}
 	path = strings.ReplaceAll(path, "/", `\`)
-	for _, r := range path {
-		if r < 0x20 || strings.ContainsRune(`<>"|?*`, r) {
-			return "", fmt.Errorf("configuration path %q contains an invalid character", raw)
-		}
-	}
 	path = strings.TrimRight(path, `\`)
 	if path == "" {
 		return "", fmt.Errorf("configuration path %q is invalid", raw)
@@ -118,8 +113,11 @@ func ValidateConfigPath(raw string) (string, error) {
 			return fmt.Errorf("configuration path %q must not be a drive or variable root", raw)
 		}
 		for _, part := range strings.Split(rest, `\`) {
-			if part == "" || part == "." || part == ".." {
-				return fmt.Errorf("configuration path %q contains an empty or relative component", raw)
+			if strings.ContainsRune(part, '%') {
+				return fmt.Errorf("configuration path %q contains an unexpected environment reference", raw)
+			}
+			if err := ValidateWindowsComponent(part); err != nil {
+				return fmt.Errorf("configuration path %q: %w", raw, err)
 			}
 		}
 		return nil
@@ -130,6 +128,9 @@ func ValidateConfigPath(raw string) (string, error) {
 			return "", fmt.Errorf("configuration path %q has an invalid environment reference", raw)
 		}
 		name := path[1 : 1+end]
+		if err := validateEnvReference(name); err != nil {
+			return "", fmt.Errorf("configuration path %q: %w", raw, err)
+		}
 		rest := path[1+end+1:]
 		if rest == "" || !strings.HasPrefix(rest, `\`) {
 			return "", fmt.Errorf("configuration path %q must include a subfolder after %%%s%%", raw, name)
@@ -146,6 +147,20 @@ func ValidateConfigPath(raw string) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+func validateEnvReference(name string) error {
+	if name == "" {
+		return errors.New("environment reference is empty")
+	}
+	for _, r := range name {
+		valid := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '_' || r == '(' || r == ')'
+		if !valid {
+			return fmt.Errorf("invalid environment reference %%%s%%", name)
+		}
+	}
+	return nil
 }
 
 func isASCIILetter(b byte) bool {

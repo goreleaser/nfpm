@@ -93,6 +93,16 @@ var (
 	ole32DLL = syscall.NewLazyDLL("ole32.dll")
 )
 
+const (
+	shellLinkSetDescription  = 7
+	shellLinkSetWorkingDir   = 9
+	shellLinkSetArguments    = 11
+	shellLinkSetIconLocation = 17
+	shellLinkSetPath         = 20
+	iunknownQueryInterface   = 0
+	persistFileSave          = 6
+)
+
 func comMethod(obj unsafe.Pointer, index int, args ...uintptr) uintptr {
 	vtbl := *(*unsafe.Pointer)(obj)
 	fn := *(*uintptr)(unsafe.Add(vtbl, uintptr(index)*unsafe.Sizeof(uintptr(0))))
@@ -141,7 +151,7 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 	if err != nil {
 		return err
 	}
-	if r := comMethod(link, 20, uintptr(unsafe.Pointer(targetPtr))); uint32(r) != 0 {
+	if r := comMethod(link, shellLinkSetPath, uintptr(unsafe.Pointer(targetPtr))); uint32(r) != 0 {
 		return fmt.Errorf("setting shortcut target: 0x%08x", uint32(r))
 	}
 	if workingDir != "" {
@@ -149,7 +159,7 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 		if err != nil {
 			return err
 		}
-		if r := comMethod(link, 9, uintptr(unsafe.Pointer(dirPtr))); uint32(r) != 0 {
+		if r := comMethod(link, shellLinkSetWorkingDir, uintptr(unsafe.Pointer(dirPtr))); uint32(r) != 0 {
 			return fmt.Errorf("setting shortcut working directory: 0x%08x", uint32(r))
 		}
 	}
@@ -158,7 +168,7 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 		if err != nil {
 			return err
 		}
-		if r := comMethod(link, 11, uintptr(unsafe.Pointer(argsPtr))); uint32(r) != 0 {
+		if r := comMethod(link, shellLinkSetArguments, uintptr(unsafe.Pointer(argsPtr))); uint32(r) != 0 {
 			return fmt.Errorf("setting shortcut arguments: 0x%08x", uint32(r))
 		}
 	}
@@ -167,7 +177,7 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 		if err != nil {
 			return err
 		}
-		if r := comMethod(link, 7, uintptr(unsafe.Pointer(descPtr))); uint32(r) != 0 {
+		if r := comMethod(link, shellLinkSetDescription, uintptr(unsafe.Pointer(descPtr))); uint32(r) != 0 {
 			return fmt.Errorf("setting shortcut description: 0x%08x", uint32(r))
 		}
 	}
@@ -176,12 +186,12 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 		if err != nil {
 			return err
 		}
-		if r := comMethod(link, 17, uintptr(unsafe.Pointer(iconPtr)), 0); uint32(r) != 0 {
+		if r := comMethod(link, shellLinkSetIconLocation, uintptr(unsafe.Pointer(iconPtr)), 0); uint32(r) != 0 {
 			return fmt.Errorf("setting shortcut icon: 0x%08x", uint32(r))
 		}
 	}
 	var persist unsafe.Pointer
-	if r := comMethod(link, 0, uintptr(unsafe.Pointer(&iidPersistFile)), uintptr(unsafe.Pointer(&persist))); uint32(r) != 0 || persist == nil {
+	if r := comMethod(link, iunknownQueryInterface, uintptr(unsafe.Pointer(&iidPersistFile)), uintptr(unsafe.Pointer(&persist))); uint32(r) != 0 || persist == nil {
 		return fmt.Errorf("querying IPersistFile: 0x%08x", uint32(r))
 	}
 	defer comRelease(persist)
@@ -189,7 +199,7 @@ func createShortcut(lnkPath, target, workingDir, args, description, iconLocation
 	if err != nil {
 		return err
 	}
-	if r := comMethod(persist, 6, uintptr(unsafe.Pointer(lnkPtr)), 1); uint32(r) != 0 {
+	if r := comMethod(persist, persistFileSave, uintptr(unsafe.Pointer(lnkPtr)), 1); uint32(r) != 0 {
 		return fmt.Errorf("saving shortcut %q: 0x%08x", lnkPath, uint32(r))
 	}
 	return nil

@@ -168,3 +168,50 @@ func TestEXEFailurePreservesExistingTarget(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, "out.exe", entries[0].Name())
 }
+
+func TestEXERejectsTargetAsIconOrScriptInput(t *testing.T) {
+	dir := t.TempDir()
+	payload := filepath.Join(dir, "app.exe")
+	require.NoError(t, os.WriteFile(payload, []byte("payload"), 0o600))
+
+	t.Run("icon", func(t *testing.T) {
+		icon := filepath.Join(dir, "app.ico")
+		original := []byte("original icon bytes")
+		require.NoError(t, os.WriteFile(icon, original, 0o600))
+		configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
+			Name: "artifact", Arch: "amd64", Version: "1.2.3",
+			Overridables: nfpm.Overridables{
+				Contents: files.Contents{{Source: payload, Destination: "/app.exe"}},
+				EXE:      nfpm.EXE{InstallDir: "Artifact", Icon: icon},
+			},
+		}})
+		code := 0
+		cmd.Execute(goversion.Info{}, func(c int) { code = c },
+			[]string{"pkg", "--config", configFile, "--packager", "exe", "--target", icon})
+		assert.NotZero(t, code)
+		after, err := os.ReadFile(icon)
+		require.NoError(t, err)
+		assert.Equal(t, original, after)
+	})
+
+	t.Run("script", func(t *testing.T) {
+		script := filepath.Join(dir, "post.bat")
+		original := []byte("@echo off\r\n")
+		require.NoError(t, os.WriteFile(script, original, 0o600))
+		configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
+			Name: "artifact", Arch: "amd64", Version: "1.2.3",
+			Overridables: nfpm.Overridables{
+				Contents: files.Contents{{Source: payload, Destination: "/app.exe"}},
+				Scripts:  nfpm.Scripts{PostInstall: script},
+				EXE:      nfpm.EXE{InstallDir: "Artifact"},
+			},
+		}})
+		code := 0
+		cmd.Execute(goversion.Info{}, func(c int) { code = c },
+			[]string{"pkg", "--config", configFile, "--packager", "exe", "--target", script})
+		assert.NotZero(t, code)
+		after, err := os.ReadFile(script)
+		require.NoError(t, err)
+		assert.Equal(t, original, after)
+	})
+}

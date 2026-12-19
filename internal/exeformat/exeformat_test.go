@@ -42,6 +42,7 @@ func TestValidateConfigPath(t *testing.T) {
 		{name: "slashes normalized", input: `D:/data/config`, want: `D:\data\config`},
 		{name: "env prefix", input: `%APPDATA%\MyApp`, want: `%APPDATA%\MyApp`},
 		{name: "env nested", input: `%LOCALAPPDATA%\Vendor\App\config`, want: `%LOCALAPPDATA%\Vendor\App\config`},
+		{name: "env with parentheses", input: `%ProgramFiles(x86)%\Vendor\App`, want: `%ProgramFiles(x86)%\Vendor\App`},
 		{name: "trailing slash trimmed", input: `C:\MyApp\config\`, want: `C:\MyApp\config`},
 		{name: "empty", input: ``, wantErr: true},
 		{name: "relative", input: `config\app`, wantErr: true},
@@ -52,6 +53,14 @@ func TestValidateConfigPath(t *testing.T) {
 		{name: "env no separator", input: `%APPDATA%foo`, wantErr: true},
 		{name: "relative component", input: `C:\MyApp\..\Windows`, wantErr: true},
 		{name: "invalid character", input: `C:\MyApp\bad|name`, wantErr: true},
+		{name: "reserved device", input: `C:\MyApp\NUL`, wantErr: true},
+		{name: "reserved device with extension", input: `C:\MyApp\con.txt`, wantErr: true},
+		{name: "trailing space", input: `C:\MyApp\App \data`, wantErr: true},
+		{name: "trailing dot", input: `C:\MyApp\App.\data`, wantErr: true},
+		{name: "alternate data stream", input: `C:\MyApp\file:stream`, wantErr: true},
+		{name: "invalid env name", input: `%BAD NAME%\App`, wantErr: true},
+		{name: "reserved env component", input: `%APPDATA%\NUL`, wantErr: true},
+		{name: "nested env reference in component", input: `C:\MyApp\%OTHER%`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

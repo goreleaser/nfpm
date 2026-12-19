@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -91,9 +92,13 @@ func regError(op string, code uintptr) error {
 }
 
 func snapshotUninstall(manifest *exeformat.Manifest) (registrySnapshot, error) {
+	return snapshotUninstallForKey(manifest.PerUser, manifest.Name)
+}
+
+func snapshotUninstallForKey(perUser bool, name string) (registrySnapshot, error) {
 	snap := registrySnapshot{values: map[string]registryValue{}}
-	root := uninstallKeyRoot(manifest.PerUser)
-	subkey, err := syscall.UTF16PtrFromString(uninstallSubkey(manifest.Name))
+	root := uninstallKeyRoot(perUser)
+	subkey, err := syscall.UTF16PtrFromString(uninstallSubkey(name))
 	if err != nil {
 		return snap, err
 	}
@@ -148,6 +153,48 @@ func queryRegistryValue(hkey uintptr, name string) (registryValue, error) {
 	return registryValue{existed: true, typ: typ, data: data}, nil
 }
 
+func registryStringValue(val registryValue) (string, bool) {
+	if !val.existed || val.typ != regSZ || len(val.data) < 2 {
+		return "", false
+	}
+	chars := make([]uint16, 0, len(val.data)/2)
+	for i := 0; i+1 < len(val.data); i += 2 {
+		c := uint16(val.data[i]) | uint16(val.data[i+1])<<8
+		if c == 0 {
+			break
+		}
+		chars = append(chars, c)
+	}
+	return syscall.UTF16ToString(chars), true
+}
+
+type registeredInstallation struct {
+	perUser  bool
+	location string
+}
+
+func registeredInstallLocations(manifest *exeformat.Manifest) ([]registeredInstallation, error) {
+	var found []registeredInstallation
+	for _, perUser := range []bool{false, true} {
+		snap, err := snapshotUninstallForKey(perUser, manifest.Name)
+		if err != nil {
+			return nil, err
+		}
+		if !snap.keyExisted {
+			continue
+		}
+		location := ""
+		if val, ok := snap.values["InstallLocation"]; ok {
+			location, _ = registryStringValue(val)
+		}
+		found = append(found, registeredInstallation{
+			perUser:  perUser,
+			location: strings.TrimSpace(location),
+		})
+	}
+	return found, nil
+}
+
 func applyUninstallEntry(manifest *exeformat.Manifest, root, uninstallerPath string) error {
 	subkeyName := uninstallSubkey(manifest.Name)
 	rootKey := uninstallKeyRoot(manifest.PerUser)
@@ -172,10 +219,7 @@ func applyUninstallEntry(manifest *exeformat.Manifest, root, uninstallerPath str
 		displayName = manifest.Name
 	}
 	uninstallerQuoted := `"` + uninstallerPath + `"`
-	displayIconPath := uninstallerPath
-	if !manifest.Icon && len(manifest.Shortcuts) > 0 {
-		displayIconPath = filepath.Join(root, filepath.FromSlash(manifest.Shortcuts[0].Target))
-	}
+	displayIconPath := uninstallDisplayIcon(manifest, root, uninstallerPath)
 	stringsToWrite := []struct{ name, value string }{
 		{"DisplayName", displayName},
 		{"DisplayVersion", manifest.Version},
@@ -196,6 +240,28 @@ func applyUninstallEntry(manifest *exeformat.Manifest, root, uninstallerPath str
 		}
 	}
 	return nil
+}
+
+// uninstallDisplayIcon picks the icon shown in Add/Remove Programs. When the
+// package embeds its own icon, the uninstaller carries it. Otherwise use the
+// first shortcut target that is an actual icon-capable file, falling back to
+// the uninstaller for non-icon payloads such as .txt or .bat.
+func uninstallDisplayIcon(manifest *exeformat.Manifest, root, uninstallerPath string) string {
+	if manifest.Icon {
+		return uninstallerPath
+	}
+	for _, shortcut := range manifest.Shortcuts {
+		target := filepath.Join(root, filepath.FromSlash(shortcut.Target))
+		switch strings.ToLower(filepath.Ext(target)) {
+		case ".exe", ".dll", ".ico", ".cpl", ".scr":
+		default:
+			continue
+		}
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			return target
+		}
+	}
+	return uninstallerPath
 }
 
 func setRegistryString(hkey uintptr, name, value string) error {

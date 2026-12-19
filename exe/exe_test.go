@@ -281,7 +281,7 @@ exe:
 func TestConventionalFileName(t *testing.T) {
 	info := exampleInfo(t)
 	info.Release = "1"
-	assert.Equal(t, "TestApp_1.2.3+r.1_amd64.exe", exe.Default.ConventionalFileName(info))
+	assert.Equal(t, "TestApp_1.2.3@r.1_amd64.exe", exe.Default.ConventionalFileName(info))
 	assert.Equal(t, ".exe", exe.Default.ConventionalExtension())
 }
 
@@ -307,6 +307,35 @@ func TestReleaseIdentityDistinguishesPrereleaseAndRelease(t *testing.T) {
 	assert.Empty(t, preManifest.Release)
 	assert.Equal(t, "1", relManifest.Release)
 	assert.Empty(t, relManifest.Prerelease)
+}
+
+func TestReleaseIdentityDistinguishesLiteralVersionTextFromFields(t *testing.T) {
+	rawPre := nfpm.WithDefaults(&nfpm.Info{
+		Name: "TestApp", Arch: "amd64", Version: "1.2.3-1", VersionSchema: "none",
+		Overridables: nfpm.Overridables{EXE: nfpm.EXE{InstallDir: "TestApp"}},
+	})
+	explicitPre := nfpm.WithDefaults(&nfpm.Info{
+		Name: "TestApp", Arch: "amd64", Version: "1.2.3", Prerelease: "1", VersionSchema: "none",
+		Overridables: nfpm.Overridables{EXE: nfpm.EXE{InstallDir: "TestApp"}},
+	})
+	assert.NotEqual(t, exe.Default.ConventionalFileName(rawPre), exe.Default.ConventionalFileName(explicitPre))
+
+	rawMeta := nfpm.WithDefaults(&nfpm.Info{
+		Name: "TestApp", Arch: "amd64", Version: "1.2.3+m.x", VersionSchema: "none",
+		Overridables: nfpm.Overridables{EXE: nfpm.EXE{InstallDir: "TestApp"}},
+	})
+	explicitMeta := nfpm.WithDefaults(&nfpm.Info{
+		Name: "TestApp", Arch: "amd64", Version: "1.2.3", VersionMetadata: "x", VersionSchema: "none",
+		Overridables: nfpm.Overridables{EXE: nfpm.EXE{InstallDir: "TestApp"}},
+	})
+	assert.NotEqual(t, exe.Default.ConventionalFileName(rawMeta), exe.Default.ConventionalFileName(explicitMeta))
+
+	builtRaw := build(t, rawPre)
+	builtExplicit := build(t, explicitPre)
+	var rawManifest, explicitManifest exeformat.Manifest
+	require.NoError(t, json.Unmarshal(readZip(t, builtRaw.zip, exeformat.ManifestName), &rawManifest))
+	require.NoError(t, json.Unmarshal(readZip(t, builtExplicit.zip, exeformat.ManifestName), &explicitManifest))
+	assert.NotEqual(t, rawManifest.Version, explicitManifest.Version)
 }
 
 func TestPackageShortcutsAndUninstallMetadata(t *testing.T) {

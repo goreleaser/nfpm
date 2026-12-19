@@ -55,11 +55,11 @@ const (
 	smCxScreen = 0
 	smCyScreen = 1
 
-	colorBtnFace    = 15
-	defaultGuiFont  = 17
-	idcArrow        = 32512
-	idiApplication  = 32512
-	iccProgressClas = 0x00000020
+	colorBtnFace     = 15
+	defaultGuiFont   = 17
+	idcArrow         = 32512
+	idiApplication   = 32512
+	iccProgressClass = 0x00000020
 
 	wmDestroy        = 0x0002
 	wmPaint          = 0x000F
@@ -247,8 +247,8 @@ type progressUI struct {
 	ready           chan struct{}
 	done            chan struct{}
 
-	startedCh chan struct{}
-	cancelCh  chan struct{}
+	decisionCh chan bool
+	cancelCh   chan struct{}
 
 	mu     sync.Mutex
 	label  string
@@ -270,9 +270,9 @@ type progressUI struct {
 	icon           uintptr
 	headerFont     uintptr
 
-	startOnce  sync.Once
-	cancelOnce sync.Once
-	closeOnce  sync.Once
+	decisionOnce sync.Once
+	cancelOnce   sync.Once
+	closeOnce    sync.Once
 }
 
 // startProgress creates and shows the installer window on its starting page.
@@ -294,7 +294,7 @@ func startProgress(title, welcome, actionLabel, checkboxText string, checkboxChe
 		label:           "Preparing...",
 		ready:           make(chan struct{}),
 		done:            make(chan struct{}),
-		startedCh:       make(chan struct{}),
+		decisionCh:      make(chan bool, 1),
 		cancelCh:        make(chan struct{}),
 		phase:           phaseWelcome,
 	}
@@ -314,13 +314,21 @@ func (ui *progressUI) waitStart() bool {
 		return true
 	}
 	select {
-	case <-ui.startedCh:
-		return true
-	case <-ui.cancelCh:
-		return false
+	case started := <-ui.decisionCh:
+		return started
 	case <-ui.done:
 		return false
 	}
+}
+
+// decide records the first start-page decision; later decisions are ignored.
+func (ui *progressUI) decide(started bool) {
+	if ui == nil {
+		return
+	}
+	ui.decisionOnce.Do(func() {
+		ui.decisionCh <- started
+	})
 }
 
 // removeConfigRequested reports whether the configuration-removal checkbox
@@ -388,7 +396,7 @@ func (ui *progressUI) showProgressControls() {
 func (ui *progressUI) requestCancel() {
 	switch ui.phase {
 	case phaseWelcome:
-		ui.cancelOnce.Do(func() { close(ui.cancelCh) })
+		ui.decide(false)
 	case phaseProgress:
 		if !ui.progressCancel {
 			return
@@ -605,7 +613,7 @@ func (ui *progressUI) createWindow() error {
 
 	icc := initCommonControlsEx{
 		dwSize: uint32(unsafe.Sizeof(initCommonControlsEx{})),
-		dwICC:  iccProgressClas,
+		dwICC:  iccProgressClass,
 	}
 	procInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&icc)))
 	progressClass, _ := syscall.UTF16PtrFromString("msctls_progress32")
@@ -824,7 +832,7 @@ func progressWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 				ui.total = 0
 				ui.mu.Unlock()
 				ui.showProgressControls()
-				ui.startOnce.Do(func() { close(ui.startedCh) })
+				ui.decide(true)
 				ui.applyUpdate()
 			}
 		case cancelBtnID:

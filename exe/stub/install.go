@@ -58,10 +58,14 @@ type preparedPayload struct {
 }
 
 type installState struct {
-	Name      string   `json:"name,omitempty"`
-	Files     []string `json:"files,omitempty"`
-	Dirs      []string `json:"dirs,omitempty"`
-	Shortcuts []string `json:"shortcuts,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	Finalizing     bool     `json:"finalizing,omitempty"`
+	PreRemoveDone  bool     `json:"preremove_done,omitempty"`
+	ConfigRemoved  bool     `json:"config_removed,omitempty"`
+	PostRemoveDone bool     `json:"postremove_done,omitempty"`
+	Files          []string `json:"files,omitempty"`
+	Dirs           []string `json:"dirs,omitempty"`
+	Shortcuts      []string `json:"shortcuts,omitempty"`
 }
 
 func preparePayload(zr *zip.Reader, m *exeformat.Manifest) (*preparedPayload, error) {
@@ -310,9 +314,17 @@ func checkOwnership(root string, rootExists bool, oldState installState, p *prep
 	return nil
 }
 
-func checkDestinations(root string, rootExists bool, p *preparedPayload) error {
+func checkDestinations(root string, rootExists bool, p *preparedPayload, oldState installState) error {
 	if !rootExists {
 		return nil
+	}
+	ownedFiles := map[string]bool{}
+	for _, rel := range oldState.Files {
+		ownedFiles[strings.ToLower(rel)] = true
+	}
+	ownedDirs := map[string]bool{}
+	for _, dir := range oldState.Dirs {
+		ownedDirs[strings.ToLower(dir)] = true
 	}
 	check := func(rel string, wantDir bool) error {
 		parts := strings.Split(rel, "/")
@@ -328,11 +340,17 @@ func checkDestinations(root string, rootExists bool, p *preparedPayload) error {
 			self := i == len(parts)-1
 			if self && !wantDir {
 				if info.IsDir() {
+					if ownedDirs[strings.ToLower(prefix)] {
+						return nil
+					}
 					return fmt.Errorf("install destination %q is a directory", rel)
 				}
 				return nil
 			}
 			if !info.IsDir() {
+				if ownedFiles[strings.ToLower(prefix)] {
+					return nil
+				}
 				return fmt.Errorf("install destination %q conflicts with existing file %q", rel, prefix)
 			}
 		}
@@ -438,9 +456,93 @@ func resolveShortcutPlans(m *exeformat.Manifest, p *preparedPayload, root string
 }
 
 type backupRecord struct {
-	abs     string
-	existed bool
-	path    string
+	abs        string
+	existed    bool
+	backupPath string
+	mode       os.FileMode
+}
+
+type rootSnapshot struct {
+	files map[string]bool
+	dirs  map[string]bool
+}
+
+func takeRootSnapshot(root string) (rootSnapshot, error) {
+	snap := rootSnapshot{files: map[string]bool{}, dirs: map[string]bool{}}
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			snap.dirs[rel] = true
+		} else {
+			snap.files[rel] = true
+		}
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return snap, nil
+	}
+	return snap, err
+}
+
+func restoreRootSnapshot(root string, snap rootSnapshot) error {
+	var newFiles []string
+	var newDirs []string
+	walkErr := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if !snap.dirs[rel] {
+				newDirs = append(newDirs, p)
+			}
+			return nil
+		}
+		if !snap.files[rel] {
+			newFiles = append(newFiles, p)
+		}
+		return nil
+	})
+	var errs []error
+	if walkErr != nil {
+		errs = append(errs, walkErr)
+	}
+	for _, file := range newFiles {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	sort.Slice(newDirs, func(i, j int) bool {
+		return strings.Count(newDirs[i], string(filepath.Separator)) > strings.Count(newDirs[j], string(filepath.Separator))
+	})
+	for _, dir := range newDirs {
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	for dir := range snap.dirs {
+		abs := filepath.Join(root, filepath.FromSlash(dir))
+		if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(abs, 0o755); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error {
@@ -456,6 +558,27 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	existing, err := registeredInstallLocations(m)
+	if err != nil {
+		return err
+	}
+	for _, inst := range existing {
+		if inst.perUser != m.PerUser {
+			scope := "per-machine"
+			otherScope := "per-user"
+			if inst.perUser {
+				scope, otherScope = "per-user", "per-machine"
+			}
+			loc := inst.location
+			if loc == "" {
+				loc = "unknown location"
+			}
+			return fmt.Errorf("package %q is already installed (%s) in %q; uninstall the %s copy before installing %s to %q", m.Name, scope, loc, otherScope, scope, root)
+		}
+		if inst.location != "" && !samePath(inst.location, root) {
+			return fmt.Errorf("package %q is already installed in %q; uninstall it before installing to %q", m.Name, inst.location, root)
+		}
+	}
 	oldState, oldStateExists, err := loadState(root, rootExists)
 	if err != nil {
 		return err
@@ -463,7 +586,7 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	if oldStateExists && !strings.EqualFold(oldState.Name, m.Name) {
 		return fmt.Errorf("install folder %q is owned by package %q, not %q", root, oldState.Name, m.Name)
 	}
-	if err := checkDestinations(root, rootExists, p); err != nil {
+	if err := checkDestinations(root, rootExists, p, oldState); err != nil {
 		return err
 	}
 	shortcutPlans, newShortcuts, err := resolveShortcutPlans(m, p, root)
@@ -513,24 +636,12 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 			return err
 		}
 	}
-	removeNewRoot := func() {
-		if !rootExists {
-			_ = os.Remove(root)
+	var preRootSnap rootSnapshot
+	if rootExists {
+		preRootSnap, err = takeRootSnapshot(root)
+		if err != nil {
+			return fmt.Errorf("snapshot install folder: %w", err)
 		}
-	}
-	if m.PreInstall != nil {
-		step("Running pre-install script")
-		if err := runScript(p.pre, m.PreInstall.Ext, root, prog); err != nil {
-			removeNewRoot()
-			if errors.Is(err, errCancelled) {
-				return err
-			}
-			return fmt.Errorf("preinstall script: %w", err)
-		}
-	}
-	if err := checkCancel(prog); err != nil {
-		removeNewRoot()
-		return err
 	}
 
 	backupDir, err := os.MkdirTemp("", "nfpm-backup-*")
@@ -557,6 +668,10 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	for _, dir := range p.dirs {
 		newDirs[dir] = true
 		addParentDirs(newDirs, dir)
+	}
+	ownedDirs := map[string]bool{}
+	for _, dir := range oldState.Dirs {
+		ownedDirs[strings.ToLower(dir)] = true
 	}
 	createdDirs := map[string]bool{}
 	for dir := range newDirs {
@@ -586,48 +701,89 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 		if err := copyFileContents(abs, dst, info.Mode()); err != nil {
 			return err
 		}
-		backups[key] = backupRecord{abs: abs, existed: true, path: dst}
+		backups[key] = backupRecord{abs: abs, existed: true, backupPath: dst, mode: info.Mode()}
 		return nil
+	}
+	// Snapshot package-owned files before hooks run so failures/cancellation
+	// can restore anything a script modifies or deletes.
+	for _, rel := range oldState.Files {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if info, err := os.Lstat(abs); err == nil && !info.IsDir() {
+			if err := backupAbs(abs); err != nil {
+				return err
+			}
+		}
+	}
+	for _, shortcut := range oldState.Shortcuts {
+		if info, err := os.Lstat(shortcut); err == nil && !info.IsDir() {
+			if err := backupAbs(shortcut); err != nil {
+				return err
+			}
+		}
 	}
 
 	var regSnap registrySnapshot
 	regTouched := false
+	var removedDirs []string
 
 	rollback := func(cause error) error {
 		prog.set("Rolling back changes...", doneSteps, totalSteps)
-		var rollbackErr error
+		var rollbackErrs []error
 		for _, rec := range backups {
 			if rec.existed {
-				if err := copyFileContents(rec.path, rec.abs, 0o600); err != nil && rollbackErr == nil {
-					rollbackErr = err
+				if err := copyFileContents(rec.backupPath, rec.abs, rec.mode); err != nil {
+					rollbackErrs = append(rollbackErrs, err)
 				}
 				continue
 			}
-			if err := os.Remove(rec.abs); err != nil && !errors.Is(err, os.ErrNotExist) && rollbackErr == nil {
-				rollbackErr = err
+			if err := os.Remove(rec.abs); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rollbackErrs = append(rollbackErrs, err)
 			}
 		}
 		if regTouched {
-			if err := restoreUninstallSnapshot(m, regSnap); err != nil && rollbackErr == nil {
-				rollbackErr = err
+			if err := restoreUninstallSnapshot(m, regSnap); err != nil {
+				rollbackErrs = append(rollbackErrs, err)
 			}
 		}
 		if oldStateExists {
-			if err := copyFileContents(oldStateBackup, statePath, 0o600); err != nil && rollbackErr == nil {
-				rollbackErr = err
+			if err := copyFileContents(oldStateBackup, statePath, 0o600); err != nil {
+				rollbackErrs = append(rollbackErrs, err)
 			}
-		} else if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) && rollbackErr == nil {
-			rollbackErr = err
+		} else if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rollbackErrs = append(rollbackErrs, err)
+		}
+		for _, dir := range removedDirs {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				rollbackErrs = append(rollbackErrs, err)
+			}
+		}
+		if rootExists {
+			if err := restoreRootSnapshot(root, preRootSnap); err != nil {
+				rollbackErrs = append(rollbackErrs, err)
+			}
+		} else {
+			if err := os.RemoveAll(root); err != nil {
+				rollbackErrs = append(rollbackErrs, err)
+			}
 		}
 		removeEmptyDirs(root, createdDirs)
-		removeNewRoot()
-		if rollbackErr != nil {
-			return fmt.Errorf("%w (rollback failed: %v)", cause, rollbackErr)
-		}
-		return cause
+		return rollbackError(cause, errors.Join(rollbackErrs...))
 	}
 
-	apply := func() error {
+	if m.PreInstall != nil {
+		step("Running pre-install script")
+		if err := runScript(p.pre, m.PreInstall.Ext, root, prog); err != nil {
+			if errors.Is(err, errCancelled) {
+				return rollback(err)
+			}
+			return rollback(fmt.Errorf("preinstall script: %w", err))
+		}
+	}
+	if err := checkCancel(prog); err != nil {
+		return rollback(err)
+	}
+
+	applyChanges := func() error {
 		for _, rel := range oldState.Files {
 			if err := checkCancel(prog); err != nil {
 				return err
@@ -674,6 +830,23 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 				return err
 			}
 			if err := os.Remove(shortcut); err != nil {
+				return err
+			}
+		}
+		for _, f := range p.files {
+			if err := checkCancel(prog); err != nil {
+				return err
+			}
+			dst := filepath.Join(root, filepath.FromSlash(f.rel))
+			if info, err := os.Lstat(dst); err == nil && info.IsDir() {
+				if !ownedDirs[strings.ToLower(f.rel)] {
+					return fmt.Errorf("install destination %q is a directory", f.rel)
+				}
+				if err := os.Remove(dst); err != nil {
+					return fmt.Errorf("replacing directory %q with file: %w", f.rel, err)
+				}
+				removedDirs = append(removedDirs, dst)
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
@@ -738,7 +911,7 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 		return nil
 	}
 	step("Updating installed files")
-	if err := apply(); err != nil {
+	if err := applyChanges(); err != nil {
 		return rollback(err)
 	}
 	if m.PostInstall != nil {
@@ -788,6 +961,16 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	return nil
 }
 
+func rollbackError(cause, rollbackErr error) error {
+	if rollbackErr == nil {
+		return cause
+	}
+	if errors.Is(cause, errCancelled) {
+		return fmt.Errorf("installation cancelled, but rollback failed: %w", rollbackErr)
+	}
+	return fmt.Errorf("%w (rollback failed: %v)", cause, rollbackErr)
+}
+
 func addParentDirs(dirs map[string]bool, rel string) {
 	for parent := path.Dir(rel); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
 		dirs[parent] = true
@@ -817,22 +1000,17 @@ func removeEmptyDirs(root string, dirs map[string]bool) {
 	}
 }
 
-func installFile(src, dst string, prog *progressUI) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
+func writeTempAndReplace(dst, pattern string, write func(*os.File) error) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".nfpm-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), pattern)
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := io.Copy(tmp, cancelReader{r: in, prog: prog}); err != nil {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -850,34 +1028,28 @@ func installFile(src, dst string, prog *progressUI) error {
 	return nil
 }
 
+func installFile(src, dst string, prog *progressUI) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return writeTempAndReplace(dst, ".nfpm-*", func(tmp *os.File) error {
+		_, err := io.Copy(tmp, cancelReader{r: in, prog: prog})
+		return err
+	})
+}
+
 func writeState(statePath string, st installState) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(statePath), ".nfpm-state-*")
-	if err != nil {
+	return writeTempAndReplace(statePath, ".nfpm-state-*", func(tmp *os.File) error {
+		_, err := tmp.Write(data)
 		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, statePath); err != nil {
-		if removeErr := os.Remove(statePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			return err
-		}
-		if err := os.Rename(tmpName, statePath); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 func copyFileContents(src, dst string, mode os.FileMode) error {
@@ -924,9 +1096,17 @@ func runScript(script []byte, ext, root string, prog *progressUI) error {
 	var cmd *exec.Cmd
 	switch strings.ToLower(ext) {
 	case ".ps1":
-		cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", name)
+		ps, err := powershellTool()
+		if err != nil {
+			return err
+		}
+		cmd = exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", name)
 	case ".bat", ".cmd":
-		cmd = exec.Command("cmd.exe", "/C", name)
+		cmdPath, err := system32Tool("cmd.exe")
+		if err != nil {
+			return err
+		}
+		cmd = exec.Command(cmdPath, "/d", "/C", name)
 	default:
 		return fmt.Errorf("unsupported script extension %q", ext)
 	}
@@ -959,7 +1139,12 @@ func killCommand(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	killer := exec.Command("taskkill.exe", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
+	taskkill, err := system32Tool("taskkill.exe")
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return
+	}
+	killer := exec.Command(taskkill, "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
 	killer.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: createNoWindow,

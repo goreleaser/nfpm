@@ -127,6 +127,9 @@ func doPackage(configPath, target, packager string) error {
 	if err := ensureTargetNotInput(target, expanded); err != nil {
 		return err
 	}
+	if err := ensureTargetNotFiles(target, extraInputPaths(info, packager)); err != nil {
+		return err
+	}
 
 	// Write to a temporary file outside the input set so globs and tree walks
 	// performed by the packager cannot include the output being produced.
@@ -219,10 +222,28 @@ func commitOutput(tmpName, target string) error {
 	if err != nil {
 		return err
 	}
+	// Preserve the mode of an existing destination, matching os.Create which
+	// truncates in place without changing permissions.
+	var preserveMode os.FileMode
+	hasExistingMode := false
+	if info, err := os.Stat(writeTarget); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("target %q is a directory", target)
+		}
+		preserveMode = info.Mode().Perm()
+		hasExistingMode = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if hasExistingMode {
+		if err := os.Chmod(tmpName, preserveMode); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(tmpName, writeTarget); err == nil {
 		return nil
 	}
-	stagedF, stagedName, err := createTempTarget(writeTarget)
+	stagedF, stagedName, err := createTempInDir(filepath.Dir(writeTarget), filepath.Base(writeTarget))
 	if err != nil {
 		return err
 	}
@@ -249,6 +270,12 @@ func commitOutput(tmpName, target string) error {
 	if closeOutErr != nil {
 		_ = os.Remove(stagedName)
 		return closeOutErr
+	}
+	if hasExistingMode {
+		if err := os.Chmod(stagedName, preserveMode); err != nil {
+			_ = os.Remove(stagedName)
+			return err
+		}
 	}
 	if err := os.Rename(stagedName, writeTarget); err != nil {
 		_ = os.Remove(stagedName)
@@ -281,8 +308,43 @@ func ensureTargetNotInput(target string, contents files.Contents) error {
 	return nil
 }
 
-func createTempTarget(target string) (*os.File, string, error) {
-	return createTempInDir(filepath.Dir(target), filepath.Base(target))
+func extraInputPaths(info *nfpm.Info, packager string) []string {
+	if packager != "exe" {
+		return nil
+	}
+	var paths []string
+	for _, script := range []string{
+		info.Scripts.PreInstall, info.Scripts.PostInstall,
+		info.Scripts.PreRemove, info.Scripts.PostRemove,
+	} {
+		if script != "" {
+			paths = append(paths, script)
+		}
+	}
+	if info.EXE.Icon != "" {
+		paths = append(paths, info.EXE.Icon)
+	}
+	return paths
+}
+
+func ensureTargetNotFiles(target string, paths []string) error {
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, path := range paths {
+		srcInfo, err := os.Stat(path)
+		if err != nil || srcInfo.IsDir() {
+			continue
+		}
+		if os.SameFile(targetInfo, srcInfo) {
+			return fmt.Errorf("target %q is also a package input (%s)", target, path)
+		}
+	}
+	return nil
 }
 
 func createTempInDir(dir, base string) (*os.File, string, error) {
@@ -317,8 +379,9 @@ func createStagingFile(info *nfpm.Info, target string) (*os.File, string, error)
 	seen := map[string]bool{}
 	var lastErr error
 	for _, candidate := range candidates {
-		abs, err := filepath.Abs(candidate)
+		abs, err := canonicalExistingDir(candidate)
 		if err != nil {
+			lastErr = err
 			continue
 		}
 		if seen[abs] {
@@ -354,7 +417,7 @@ func contentInputRoots(info *nfpm.Info) []string {
 		if dir == "" {
 			return
 		}
-		abs, err := filepath.Abs(dir)
+		abs, err := canonicalExistingDir(dir)
 		if err == nil {
 			roots = append(roots, abs)
 		}
@@ -385,6 +448,27 @@ func contentInputRoots(info *nfpm.Info) []string {
 		}
 	}
 	return roots
+}
+
+// canonicalExistingDir resolves an existing directory path through symlinks so
+// containment checks compare physical filesystem locations.
+func canonicalExistingDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", dir)
+	}
+	return resolved, nil
 }
 
 func pathWithin(dir, root string) bool {

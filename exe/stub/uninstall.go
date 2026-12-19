@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 )
@@ -17,26 +18,88 @@ import (
 const createNoWindow = 0x08000000
 
 func expandConfigPath(raw string) (string, error) {
-	var b strings.Builder
-	for i := 0; i < len(raw); {
-		if raw[i] != '%' {
-			b.WriteByte(raw[i])
-			i++
-			continue
+	current := raw
+	seen := map[string]bool{}
+	for i := 0; i < 20; i++ {
+		if !strings.Contains(current, "%") {
+			return current, nil
 		}
-		j := strings.IndexByte(raw[i+1:], '%')
-		if j < 0 {
-			return "", fmt.Errorf("configuration path %q has an invalid environment reference", raw)
+		if seen[current] {
+			return "", fmt.Errorf("configuration path %q contains a cyclic environment reference", raw)
 		}
-		name := raw[i+1 : i+1+j]
-		val, ok := os.LookupEnv(name)
-		if !ok || val == "" {
-			return "", fmt.Errorf("configuration path %q: environment variable %s is not set", raw, name)
+		seen[current] = true
+		var b strings.Builder
+		for i := 0; i < len(current); {
+			if current[i] != '%' {
+				b.WriteByte(current[i])
+				i++
+				continue
+			}
+			j := strings.IndexByte(current[i+1:], '%')
+			if j < 0 {
+				return "", fmt.Errorf("configuration path %q has an invalid environment reference", raw)
+			}
+			name := current[i+1 : i+1+j]
+			val, ok := os.LookupEnv(name)
+			if !ok || val == "" {
+				return "", fmt.Errorf("configuration path %q: environment variable %s is not set", raw, name)
+			}
+			b.WriteString(val)
+			i += j + 2
 		}
-		b.WriteString(val)
-		i += j + 2
+		current = b.String()
 	}
-	return b.String(), nil
+	return "", fmt.Errorf("configuration path %q environment expansion is too deep", raw)
+}
+
+func longPathName(path string) string {
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	proc := kernel32.NewProc("GetLongPathNameW")
+	src, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+	n, _, _ := proc.Call(uintptr(unsafe.Pointer(src)), 0, 0)
+	if n == 0 {
+		return path
+	}
+	buf := make([]uint16, n+1)
+	r, _, _ := proc.Call(
+		uintptr(unsafe.Pointer(src)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if r == 0 || int(r) >= len(buf) {
+		return path
+	}
+	return syscall.UTF16ToString(buf[:r])
+}
+
+func canonicalPathForCheck(path string) (string, error) {
+	path = filepath.Clean(path)
+	var suffix []string
+	current := path
+	for {
+		if _, err := os.Lstat(current); err == nil {
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", err
+			}
+			resolved = longPathName(resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		next := filepath.Dir(current)
+		if next == current {
+			return path, nil
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = next
+	}
 }
 
 func resolveConfigPath(raw, root string) (string, error) {
@@ -48,8 +111,17 @@ func resolveConfigPath(raw, root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("configuration path: %w", err)
 	}
+	rootCanon, err := canonicalPathForCheck(root)
+	if err != nil {
+		return "", fmt.Errorf("resolving install folder for configuration check: %w", err)
+	}
+	cfgCanon, err := canonicalPathForCheck(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("resolving configuration path: %w", err)
+	}
 	sep := string(filepath.Separator)
-	if samePath(cleaned, root) || strings.HasPrefix(strings.ToLower(root), strings.ToLower(cleaned)+sep) {
+	if strings.EqualFold(cfgCanon, rootCanon) ||
+		strings.HasPrefix(strings.ToLower(rootCanon), strings.ToLower(cfgCanon)+sep) {
 		return "", fmt.Errorf("configuration path %q must not be the install folder or contain it", cleaned)
 	}
 	return cleaned, nil
@@ -80,6 +152,60 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	if stateExists && !strings.EqualFold(state.Name, m.Name) {
 		return fmt.Errorf("install folder %q is owned by package %q, not %q", root, state.Name, m.Name)
 	}
+	selfOwned := samePath(exePath, filepath.Join(root, exeformat.UninstallerName))
+	statePath := filepath.Join(root, exeformat.StateName)
+	totalSteps := 3
+	doneSteps := 0
+	step := func(label string) {
+		doneSteps++
+		prog.set(label, doneSteps, totalSteps)
+	}
+	finish := func() error {
+		// Record finalization before touching the registry so a retry after a
+		// failed registry deletion resumes here without re-running hooks.
+		if !(stateExists && state.Finalizing) && (stateExists || rootExists) {
+			finalizing := state
+			finalizing.Name = m.Name
+			finalizing.Finalizing = true
+			if err := writeState(statePath, finalizing); err != nil {
+				return fmt.Errorf("writing uninstall finalization state: %w", err)
+			}
+		}
+		step("Removing uninstall entry")
+		if err := deleteUninstallEntry(m); err != nil {
+			return err
+		}
+		step("Removing install state")
+		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Restore the entry so Apps & Features keeps a retry command.
+			uninstallerPath := filepath.Join(root, exeformat.UninstallerName)
+			if restoreErr := applyUninstallEntry(m, root, uninstallerPath); restoreErr != nil {
+				return fmt.Errorf("%w (restoring uninstall entry: %v)", err, restoreErr)
+			}
+			return err
+		}
+		if selfOwned {
+			step("Finishing uninstall")
+			scheduleSelfDelete(exePath, root)
+			return nil
+		}
+		step("Removing install folder")
+		if err := removeOwnedFile(filepath.Join(root, exeformat.UninstallerName)); err != nil {
+			return err
+		}
+		if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
+			entries, readErr := os.ReadDir(root)
+			if readErr != nil || len(entries) == 0 {
+				return err
+			}
+			// User-created files remain; leaving the non-empty folder is expected.
+		}
+		return nil
+	}
+	if stateExists && state.Finalizing {
+		prog.set("Finishing uninstall", 0, totalSteps)
+		return finish()
+	}
 	var configPath string
 	if removeConfig && p.configPath != "" {
 		configPath, err = resolveConfigPath(p.configPath, root)
@@ -97,20 +223,25 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	if configPath != "" {
 		extraSteps++
 	}
-	selfOwned := samePath(exePath, filepath.Join(root, exeformat.UninstallerName))
 	var plans []shortcutPlan
 	if stateExists {
-		totalSteps := len(state.Files) + len(state.Shortcuts) + 4 + extraSteps
-		doneSteps := 0
-		step := func(label string) {
-			doneSteps++
-			prog.set(label, doneSteps, totalSteps)
-		}
+		totalSteps = len(state.Files) + len(state.Shortcuts) + 4 + extraSteps
 		prog.set("Preparing uninstall", 0, totalSteps)
+		// Write the state before running hooks or deleting files so a read-only
+		// or locked state file fails before any side effects occur.
+		if err := writeState(statePath, state); err != nil {
+			return fmt.Errorf("updating uninstall state: %w", err)
+		}
 		if m.PreRemove != nil {
 			step("Running pre-remove script")
-			if err := runScript(p.preRemove, m.PreRemove.Ext, root, prog); err != nil {
-				return fmt.Errorf("preremove script: %w", err)
+			if !state.PreRemoveDone {
+				if err := runScript(p.preRemove, m.PreRemove.Ext, root, prog); err != nil {
+					return fmt.Errorf("preremove script: %w", err)
+				}
+				state.PreRemoveDone = true
+				if err := writeState(statePath, state); err != nil {
+					return fmt.Errorf("writing uninstall state: %w", err)
+				}
 			}
 		}
 		for _, rel := range state.Files {
@@ -118,6 +249,11 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			step("Removing " + rel)
 			if samePath(abs, exePath) {
 				selfOwned = true
+				continue
+			}
+			if strings.EqualFold(rel, exeformat.UninstallerName) {
+				// Keep the installed uninstaller until the registry and state
+				// are removed so a failed step can still retry through it.
 				continue
 			}
 			if err := removeOwnedFile(abs); err != nil {
@@ -138,50 +274,35 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 		removeEmptyDirs(root, dirs)
 		if configPath != "" {
 			step("Removing configuration data")
-			if err := os.RemoveAll(configPath); err != nil {
-				return fmt.Errorf("removing configuration data: %w", err)
+			if !state.ConfigRemoved {
+				if err := os.RemoveAll(configPath); err != nil {
+					return fmt.Errorf("removing configuration data: %w", err)
+				}
+				state.ConfigRemoved = true
+				if err := writeState(statePath, state); err != nil {
+					return fmt.Errorf("writing uninstall state: %w", err)
+				}
 			}
 		}
 		if m.PostRemove != nil {
 			step("Running post-remove script")
-			if err := runScript(p.postRemove, m.PostRemove.Ext, root, prog); err != nil {
-				return fmt.Errorf("postremove script: %w", err)
+			if !state.PostRemoveDone {
+				if err := runScript(p.postRemove, m.PostRemove.Ext, root, prog); err != nil {
+					return fmt.Errorf("postremove script: %w", err)
+				}
+				state.PostRemoveDone = true
+				if err := writeState(statePath, state); err != nil {
+					return fmt.Errorf("writing uninstall state: %w", err)
+				}
 			}
 		}
-		// Keep the uninstall entry and state until every removal step has
-		// succeeded so Apps & Features can retry a partially failed uninstall.
-		// Remove the state first: if it is locked, the registry entry must stay
-		// so the retry command remains available.
-		step("Removing install state")
-		statePath := filepath.Join(root, exeformat.StateName)
-		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		step("Removing uninstall entry")
-		if err := deleteUninstallEntry(m); err != nil {
-			return err
-		}
-		if selfOwned {
-			step("Finishing uninstall")
-			scheduleSelfDelete(exePath, root)
-			return nil
-		}
-		step("Removing install folder")
-		if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return finish()
 	}
 
-	totalSteps := 2 + extraSteps
+	totalSteps = 3 + extraSteps
 	if resolved, _, err := resolveShortcutPlans(m, p, root); err == nil {
 		plans = resolved
-		totalSteps = len(plans) + 2 + extraSteps
-	}
-	doneSteps := 0
-	step := func(label string) {
-		doneSteps++
-		prog.set(label, doneSteps, totalSteps)
+		totalSteps = len(plans) + 3 + extraSteps
 	}
 	prog.set("Preparing uninstall", 0, totalSteps)
 	if m.PreRemove != nil {
@@ -208,22 +329,7 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			return fmt.Errorf("postremove script: %w", err)
 		}
 	}
-	// Keep the uninstall entry until every removal step has succeeded so
-	// Apps & Features can retry a partially failed uninstall.
-	step("Removing uninstall entry")
-	if err := deleteUninstallEntry(m); err != nil {
-		return err
-	}
-	if selfOwned {
-		step("Finishing uninstall")
-		scheduleSelfDelete(exePath, root)
-		return nil
-	}
-	step("Removing install folder")
-	if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return finish()
 }
 
 func samePath(a, b string) bool {
@@ -248,11 +354,23 @@ func removeOwnedFile(abs string) error {
 }
 
 func scheduleSelfDelete(exePath, root string) {
-	cmdLine := fmt.Sprintf(
-		`cmd.exe /S /C "ping -n 2 127.0.0.1 >NUL & del /F /Q "%s" & rmdir "%s""`,
-		exePath, root,
+	cmdPath, err := system32Tool("cmd.exe")
+	if err != nil {
+		return
+	}
+	pingPath, err := system32Tool("ping.exe")
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(cmdPath)
+	cmd.Env = append(os.Environ(),
+		"NFPM_SELF_DELETE_EXE="+exePath,
+		"NFPM_SELF_DELETE_ROOT="+root,
 	)
-	cmd := exec.Command("cmd.exe")
+	cmdLine := fmt.Sprintf(
+		`"%s" /d /S /C ""%s" -n 2 127.0.0.1 >NUL & del /F /Q "%%NFPM_SELF_DELETE_EXE%%" & rmdir "%%NFPM_SELF_DELETE_ROOT%%""`,
+		cmdPath, pingPath,
+	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CmdLine:       cmdLine,
 		HideWindow:    true,

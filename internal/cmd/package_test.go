@@ -184,42 +184,60 @@ func debDataEntries(t *testing.T, deb []byte) []string {
 }
 
 func TestCLIStagingFileOutsideTree(t *testing.T) {
-	root := t.TempDir()
-	srcTree := filepath.Join(root, "tree")
-	require.NoError(t, os.MkdirAll(filepath.Join(srcTree, "keep"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(srcTree, "keep", "file.txt"), []byte("keep"), 0o600))
-	tmpInside := filepath.Join(srcTree, "tmp")
-	require.NoError(t, os.Mkdir(tmpInside, 0o755))
-	t.Setenv("TMPDIR", tmpInside)
-	outDir := filepath.Join(root, "out")
-	require.NoError(t, os.Mkdir(outDir, 0o755))
-	configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
-		Name: "stagetest", Arch: "amd64", Version: "1.0.0",
-		Description: "stage test", Maintainer: "Tester",
-		Overridables: nfpm.Overridables{
-			Contents: files.Contents{{
-				Source:      srcTree,
-				Destination: "/opt/stagetest",
-				Type:        files.TypeTree,
-			}},
-		},
-	}})
-	out := filepath.Join(outDir, "stagetest.deb")
-	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
-	data, err := os.ReadFile(out)
-	require.NoError(t, err)
-	entries := debDataEntries(t, data)
-	for _, name := range entries {
-		assert.NotContains(t, name, "nfpm-package")
+	for _, tt := range []struct {
+		name    string
+		symlink bool
+	}{
+		{name: "direct"},
+		{name: "symlinked"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			srcTree := filepath.Join(root, "tree")
+			require.NoError(t, os.MkdirAll(filepath.Join(srcTree, "keep"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(srcTree, "keep", "file.txt"), []byte("keep"), 0o600))
+			tmpReal := filepath.Join(srcTree, "tmp")
+			require.NoError(t, os.Mkdir(tmpReal, 0o755))
+			tmpDir := tmpReal
+			if tt.symlink {
+				link := filepath.Join(root, "tmp-link")
+				if err := os.Symlink(tmpReal, link); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				tmpDir = link
+			}
+			t.Setenv("TMPDIR", tmpDir)
+			outDir := filepath.Join(root, "out")
+			require.NoError(t, os.Mkdir(outDir, 0o755))
+			configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
+				Name: "stagetest", Arch: "amd64", Version: "1.0.0",
+				Description: "stage test", Maintainer: "Tester",
+				Overridables: nfpm.Overridables{
+					Contents: files.Contents{{
+						Source:      srcTree,
+						Destination: "/opt/stagetest",
+						Type:        files.TypeTree,
+					}},
+				},
+			}})
+			out := filepath.Join(outDir, "stagetest.deb")
+			require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+			data, err := os.ReadFile(out)
+			require.NoError(t, err)
+			entries := debDataEntries(t, data)
+			for _, name := range entries {
+				assert.NotContains(t, name, "nfpm-package")
+			}
+			hasFile := false
+			for _, name := range entries {
+				if strings.HasSuffix(name, "keep/file.txt") {
+					hasFile = true
+				}
+			}
+			assert.True(t, hasFile, "tree file must be packaged: %v", entries)
+			leftover, err := os.ReadDir(tmpReal)
+			require.NoError(t, err)
+			assert.Empty(t, leftover)
+		})
 	}
-	hasFile := false
-	for _, name := range entries {
-		if strings.HasSuffix(name, "keep/file.txt") {
-			hasFile = true
-		}
-	}
-	assert.True(t, hasFile, "tree file must be packaged: %v", entries)
-	leftover, err := os.ReadDir(tmpInside)
-	require.NoError(t, err)
-	assert.Empty(t, leftover)
 }
