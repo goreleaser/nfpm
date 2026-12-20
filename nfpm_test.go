@@ -769,3 +769,15 @@ func TestErrSigningFailureUnwrap(t *testing.T) {
 	require.ErrorIs(t, err, inner)
 	require.Equal(t, inner, errors.Unwrap(err))
 }
+
+func TestParseEmptyContentsEntry(t *testing.T) {
+	for name, tc := range map[string]struct{ section, want string }{
+		"contents": {"contents:\n  - {src: a, dst: /a}\n  -\n", "contents[1] is empty"},
+		"override": {"overrides:\n  deb:\n    contents:\n      -\n", "overrides.deb.contents[0] is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := nfpm.Parse(strings.NewReader("name: a\narch: amd64\nversion: 1.0.0\n" + tc.section))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
