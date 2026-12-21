@@ -175,6 +175,82 @@ func TestCLIDebRebuildAllowsSymlinkTextMatchingTarget(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(out), debSymlinkTarget(t, data, "usr/lib/linktest/link"))
 }
 
+func TestCLIDebRebuildAllowsChangelogSourceMatchingTarget(t *testing.T) {
+	dir := t.TempDir()
+	changelog := filepath.Join(dir, "changelog.yaml")
+	require.NoError(t, os.WriteFile(changelog, []byte(`- deb:
+    urgency: medium
+    distributions:
+      - bookworm
+  semver: "1.1.0-1"
+  date: "2009-12-08T22:00:00Z"
+  packager: "Tester <test@example.com>"
+  changes:
+    - note: "rebuild regression note"
+`), 0o600))
+	out := filepath.Join(dir, "debchangelog.deb")
+	configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
+		Name: "debchangelog", Arch: "amd64", Version: "1.0.0",
+		Description: "changelog rebuild test", Maintainer: "Tester",
+		Changelog: changelog,
+		Overridables: nfpm.Overridables{
+			Contents: files.Contents{{
+				Source:      out,
+				Destination: "/usr/share/doc/debchangelog/other.gz",
+				Type:        files.TypeDebChangelog,
+			}},
+		},
+	}})
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	archived := debFileContent(t, data, "usr/share/doc/debchangelog/changelog.Debian.gz")
+	assert.Contains(t, archived, "rebuild regression note")
+}
+
+func debFileContent(t *testing.T, deb []byte, wantName string) string {
+	t.Helper()
+	tr, err := ar.NewReader(bytes.NewReader(deb))
+	require.NoError(t, err)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			require.Fail(t, "data.tar.gz not found in deb")
+		}
+		require.NoError(t, err)
+		if strings.TrimSuffix(hdr.Name, "/") != "data.tar.gz" {
+			continue
+		}
+		compressed, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		gz, err := gzip.NewReader(bytes.NewReader(compressed))
+		require.NoError(t, err)
+		tarReader := tar.NewReader(gz)
+		for {
+			hdr, err := tarReader.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+			if strings.TrimPrefix(hdr.Name, "./") == wantName {
+				content, err := io.ReadAll(tarReader)
+				require.NoError(t, err)
+				if strings.HasSuffix(wantName, ".gz") {
+					inner, err := gzip.NewReader(bytes.NewReader(content))
+					require.NoError(t, err)
+					plain, err := io.ReadAll(inner)
+					require.NoError(t, err)
+					require.NoError(t, inner.Close())
+					return string(plain)
+				}
+				return string(content)
+			}
+		}
+		require.Failf(t, "file not found in deb data tar", wantName)
+	}
+}
+
 func debSymlinkTarget(t *testing.T, deb []byte, wantName string) string {
 	t.Helper()
 	tr, err := ar.NewReader(bytes.NewReader(deb))

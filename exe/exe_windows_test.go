@@ -177,6 +177,53 @@ func cleanupInstall(t *testing.T, root string, env map[string]string) {
 	})
 }
 
+func withCleanupTempEnv(env map[string]string) (map[string]string, string) {
+	dir := os.TempDir()
+	if temp := env["NFPM_TEST_TEMP"]; temp != "" {
+		dir = temp
+	}
+	out := make(map[string]string, len(env)+3)
+	for k, v := range env {
+		if k == "NFPM_TEST_TEMP" {
+			continue
+		}
+		out[k] = v
+	}
+	if _, ok := env["NFPM_TEST_TEMP"]; ok {
+		out["TEMP"] = dir
+		out["TMP"] = dir
+		out["TMPDIR"] = dir
+	}
+	return out, dir
+}
+
+func cleanupHelperDirs(t *testing.T, parent string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "nfpm-cleanup-") {
+			dirs = append(dirs, entry.Name())
+		}
+	}
+	return dirs
+}
+
+func waitForNoCleanupHelperDirs(t *testing.T, parent string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(cleanupHelperDirs(t, parent)) == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("cleanup helper temporary directories were not removed: %v", cleanupHelperDirs(t, parent))
+}
+
 func waitForPath(t *testing.T, path string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -838,7 +885,13 @@ func TestWindowsInstallerRegistryDeleteFailureSkipsCompletedHooks(t *testing.T) 
 	localAppData := t.TempDir()
 	root := filepath.Join(localAppData, "Programs", "TestAppRegRetry")
 	marker := filepath.Join(t.TempDir(), "hook-runs.txt")
-	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_HOOK_MARKER": marker}
+	helperTemp := t.TempDir()
+	env := map[string]string{
+		"LOCALAPPDATA":     localAppData,
+		"NFPM_HOOK_MARKER": marker,
+		"NFPM_TEST_TEMP":   helperTemp,
+	}
+	env, _ = withCleanupTempEnv(env)
 	cleanupInstall(t, root, env)
 	installer := buildTestInstallerWith(t, "TestAppRegRetry", true, "TestAppRegRetry", map[string]string{"app.txt": "app"}, "",
 		func(info *nfpm.Info) {
@@ -851,28 +904,31 @@ func TestWindowsInstallerRegistryDeleteFailureSkipsCompletedHooks(t *testing.T) 
 		_ = exec.Command("reg.exe", "delete", regKey, "/f").Run()
 	})
 	uninstaller := filepath.Join(root, exeformat.UninstallerName)
-	assert.NotZero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	// The installed uninstaller hands cleanup to a helper and returns while
+	// the helper tries to commit. The blocked registry deletion makes the
+	// helper fail before it can remove the installed uninstaller.
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForNoCleanupHelperDirs(t, helperTemp)
 	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "postremove should have run once")
+	_, err := os.Stat(uninstaller)
+	require.NoError(t, err, "helper failure before os.Remove must keep the installed uninstaller")
 	var state struct {
-		Name       string `json:"name"`
-		Finalizing bool   `json:"finalizing"`
+		Name         string `json:"name"`
+		ManifestHash string `json:"manifest_hash"`
+		Finalizing   bool   `json:"finalizing"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(readFileString(t, filepath.Join(root, exeformat.StateName))), &state))
 	assert.Equal(t, "TestAppRegRetry", state.Name)
+	assert.NotEmpty(t, state.ManifestHash)
 	assert.True(t, state.Finalizing)
+	out, ok := regQuery(t, regKey, "DisplayName")
+	require.True(t, ok, "retry entry must remain when helper fails before cleanup: %s", out)
 	require.NoError(t, exec.Command("reg.exe", "delete", regKey+`\blocker`, "/f").Run())
 	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForPathGone(t, root, 10*time.Second)
+	waitForNoCleanupHelperDirs(t, helperTemp)
 	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "completed hook must not run again")
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	_, err := os.Stat(root)
-	assert.ErrorIs(t, err, os.ErrNotExist)
-	_, ok := regQuery(t, regKey, "DisplayName")
+	_, ok = regQuery(t, regKey, "DisplayName")
 	assert.False(t, ok)
 }
 
@@ -1585,6 +1641,71 @@ func TestWindowsInstallerRejectsConcurrentInstall(t *testing.T) {
 	waitForPathGone(t, root, 10*time.Second)
 }
 
+func TestWindowsInstallerRejectsConcurrentInstallAcrossRoots(t *testing.T) {
+	localAppData := t.TempDir()
+	rootA := filepath.Join(localAppData, "Programs", "TestAppCrossRootA")
+	rootB := filepath.Join(localAppData, "Programs", "TestAppCrossRootB")
+	marker := filepath.Join(t.TempDir(), "lock-ready")
+	release := filepath.Join(t.TempDir(), "lock-release")
+	env := map[string]string{
+		"LOCALAPPDATA":      localAppData,
+		"NFPM_LOCK_READY":   marker,
+		"NFPM_LOCK_RELEASE": release,
+	}
+	cleanupInstall(t, rootA, env)
+	t.Cleanup(func() { _ = os.RemoveAll(rootB) })
+	script := filepath.Join(t.TempDir(), "barrier.cmd")
+	require.NoError(t, os.WriteFile(script, []byte("@echo off\r\ntype nul > \"%NFPM_LOCK_READY%\"\r\n:wait\r\nif exist \"%NFPM_LOCK_RELEASE%\" goto done\r\n%SystemRoot%\\System32\\ping.exe -n 1 127.0.0.1 >NUL\r\ngoto wait\r\n:done\r\n"), 0o600))
+	first := buildTestInstallerWith(t, "TestAppCrossRoot", true, "TestAppCrossRootA", map[string]string{"first.txt": "first"}, "",
+		func(info *nfpm.Info) {
+			info.Scripts.PreInstall = script
+		})
+	second := buildTestInstallerWith(t, "TestAppCrossRoot", true, "TestAppCrossRootB", map[string]string{"second.txt": "second"}, "", nil)
+	cmd := exec.Command(first, "/quiet")
+	cmd.Dir = t.TempDir()
+	cmd.Env = withEnv(env)
+	require.NoError(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	finished := false
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release"), 0o600)
+		if !finished {
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	waitForPath(t, marker, 10*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	other := exec.CommandContext(ctx, second, "/quiet")
+	other.Dir = t.TempDir()
+	other.Env = withEnv(env)
+	out, err := other.CombinedOutput()
+	require.NoError(t, ctx.Err(), "second root install must not block on the active registration lock")
+	require.Error(t, err, "second root install must reject the busy registration: %s", out)
+	assert.Contains(t, string(out), "in progress")
+	_, statErr := os.Stat(rootB)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "second root must not be created")
+
+	require.NoError(t, os.WriteFile(release, []byte("release"), 0o600))
+	select {
+	case err := <-done:
+		finished = true
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("first installer did not finish after releasing the hook")
+	}
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppCrossRoot`
+	regOut, ok := regQuery(t, regKey, "InstallLocation")
+	require.True(t, ok, regOut)
+	assert.Contains(t, regOut, "TestAppCrossRootA")
+	uninstaller := filepath.Join(rootA, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForPathGone(t, rootA, 10*time.Second)
+}
+
 func TestWindowsInstallerRejectsConcurrentUninstall(t *testing.T) {
 	localAppData := t.TempDir()
 	root := filepath.Join(localAppData, "Programs", "TestAppConcurrentUninst")
@@ -1713,10 +1834,13 @@ func TestWindowsInstallerInstalledCopyCleanupRetriesWhenLocked(t *testing.T) {
 	localAppData := t.TempDir()
 	root := filepath.Join(localAppData, "Programs", "TestAppInstalledLocked")
 	marker := filepath.Join(t.TempDir(), "locked-hook.txt")
+	helperTemp := t.TempDir()
 	env := map[string]string{
 		"LOCALAPPDATA":     localAppData,
 		"NFPM_HOOK_MARKER": marker,
+		"NFPM_TEST_TEMP":   helperTemp,
 	}
+	env, _ = withCleanupTempEnv(env)
 	cleanupInstall(t, root, env)
 	script := filepath.Join(t.TempDir(), "hook.cmd")
 	require.NoError(t, os.WriteFile(script, []byte("@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n"), 0o600))
@@ -1739,15 +1863,7 @@ func TestWindowsInstallerInstalledCopyCleanupRetriesWhenLocked(t *testing.T) {
 	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
 	statePath := filepath.Join(root, exeformat.StateName)
 	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppInstalledLocked`
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		_, stateErr := os.Stat(statePath)
-		_, regOK := regQuery(t, regKey, "DisplayName")
-		if stateErr == nil && regOK {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitForNoCleanupHelperDirs(t, helperTemp)
 	_, err = os.Stat(statePath)
 	require.NoError(t, err, "cleanup failure must restore the finalization state for retry")
 	out, ok := regQuery(t, regKey, "DisplayName")
@@ -1757,7 +1873,59 @@ func TestWindowsInstallerInstalledCopyCleanupRetriesWhenLocked(t *testing.T) {
 	closed = true
 	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
 	waitForPathGone(t, root, 10*time.Second)
+	waitForNoCleanupHelperDirs(t, helperTemp)
 	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "retry must not rerun completed hooks")
+	_, ok = regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
+}
+
+func TestWindowsInstallerInstalledCopyCleanupRetriesWithoutState(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppInstalledNoState")
+	helperTemp := t.TempDir()
+	env := map[string]string{
+		"LOCALAPPDATA":   localAppData,
+		"NFPM_TEST_TEMP": helperTemp,
+	}
+	env, _ = withCleanupTempEnv(env)
+	cleanupInstall(t, root, env)
+	installer := buildTestInstallerWith(t, "TestAppInstalledNoState", true, "TestAppInstalledNoState", map[string]string{"app.txt": "app"}, "", nil)
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	// Simulate an installed copy whose state file was removed while the
+	// package files were already cleaned up, leaving just the uninstaller.
+	require.NoError(t, os.Remove(filepath.Join(root, exeformat.StateName)))
+	require.NoError(t, os.Remove(filepath.Join(root, "app.txt")))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	uninstallerPtr, err := windows.UTF16PtrFromString(uninstaller)
+	require.NoError(t, err)
+	handle, err := windows.CreateFile(uninstallerPtr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	require.NoError(t, err)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = windows.CloseHandle(handle)
+		}
+	})
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForNoCleanupHelperDirs(t, helperTemp)
+	statePath := filepath.Join(root, exeformat.StateName)
+	var state struct {
+		ManifestHash string `json:"manifest_hash"`
+		Finalizing   bool   `json:"finalizing"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(readFileString(t, statePath)), &state))
+	assert.NotEmpty(t, state.ManifestHash, "new finalization state must record the release fingerprint")
+	assert.True(t, state.Finalizing)
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppInstalledNoState`
+	out, ok := regQuery(t, regKey, "DisplayName")
+	require.True(t, ok, "cleanup failure must restore the uninstall entry: %s", out)
+	require.NoError(t, windows.CloseHandle(handle))
+	closed = true
+	// The retry must accept its own restored record instead of rejecting the
+	// empty fingerprint from the first finalization attempt.
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForPathGone(t, root, 10*time.Second)
+	waitForNoCleanupHelperDirs(t, helperTemp)
 	_, ok = regQuery(t, regKey, "DisplayName")
 	assert.False(t, ok)
 }

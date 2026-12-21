@@ -110,31 +110,27 @@ func doPackage(configPath, target, packager string) error {
 
 	info.Target = target
 
-	// Expand a copy of the inputs only to detect target/input aliases before
-	// packaging. The packager receives the original contents so it can apply
-	// its own format-specific preparation exactly once.
-	preflightPackager := packager
-	if packager == "srpm" {
-		preflightPackager = "rpm"
-	}
-	expanded, err := files.PrepareForPackager(
-		info.Contents,
-		info.Umask,
-		preflightPackager,
-		info.DisableGlobbing,
-		info.MTime,
-	)
-	if err != nil {
-		return err
-	}
-	if err := ensureTargetNotInput(target, expanded); err != nil {
-		return err
-	}
-	if err := ensureTargetNotFiles(target, extraInputPaths(info, packager)); err != nil {
-		return err
-	}
-
 	if packager == "exe" {
+		// The alias preflight and staging behavior is specific to EXE. Other
+		// packagers keep main's in-place overwrite semantics and their own
+		// rules for which content sources they read.
+		expanded, err := files.PrepareForPackager(
+			info.Contents,
+			info.Umask,
+			packager,
+			info.DisableGlobbing,
+			info.MTime,
+		)
+		if err != nil {
+			return err
+		}
+		if err := ensureTargetNotInput(target, expanded); err != nil {
+			return err
+		}
+		if err := ensureTargetNotFiles(target, extraInputPaths(info, packager)); err != nil {
+			return err
+		}
+
 		// Write EXE output to a temporary file outside the input set so globs
 		// and tree walks performed by the packager cannot include the output
 		// being produced.
@@ -472,7 +468,9 @@ func contentInputRoots(info *nfpm.Info) []string {
 		switch c.Type {
 		case files.TypeTree, files.TypeConfigTree, files.TypeConfigNoReplaceTree, files.TypeConfigMissingOKTree:
 			addDir(c.Source)
-		case files.TypeRPMGhost, files.TypeSymlink, files.TypeDir, files.TypeImplicitDir:
+		case files.TypeRPMGhost, files.TypeSymlink, files.TypeDir, files.TypeImplicitDir,
+			files.TypeRPMDoc, files.TypeRPMLicence, files.TypeRPMLicense, files.TypeRPMReadme,
+			files.TypeDebChangelog:
 			continue
 		}
 		if !info.DisableGlobbing {

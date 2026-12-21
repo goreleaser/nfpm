@@ -109,10 +109,10 @@ func waitForParentExit(pid int) error {
 	return nil
 }
 
-func acquireInstallLockWait(root string, timeout time.Duration) (*installLock, error) {
+func acquireLockWait(acquire func() (*installLock, error), timeout time.Duration) (*installLock, error) {
 	deadline := time.Now().Add(timeout)
 	for {
-		lock, err := acquireInstallLock(root)
+		lock, err := acquire()
 		if err == nil {
 			return lock, nil
 		}
@@ -121,6 +121,25 @@ func acquireInstallLockWait(root string, timeout time.Duration) (*installLock, e
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func acquireInstallLockWait(root string, timeout time.Duration) (*installLock, error) {
+	return acquireLockWait(func() (*installLock, error) {
+		return acquireInstallLock(root)
+	}, timeout)
+}
+
+func acquireRegistrationLockWait(manifest *exeformat.Manifest, timeout time.Duration) (*installLock, error) {
+	return acquireLockWait(func() (*installLock, error) {
+		return acquireRegistrationLock(manifest)
+	}, timeout)
+}
+
+func finishHelper(self, stateBackup string) {
+	if stateBackup != "" {
+		_ = os.Remove(stateBackup)
+	}
+	scheduleSelfDelete(self, filepath.Dir(self))
 }
 
 func runCleanupAfterExit() int {
@@ -140,54 +159,70 @@ func runCleanupAfterExit() int {
 	if root == "" || exePath == "" || statePath == "" || stateBackup == "" {
 		return 1
 	}
+	// Until the helper is able to commit cleanup, the parent leaves the
+	// finalization state and uninstall entry in place. Failures here therefore
+	// preserve a working retry path through the installed uninstaller.
 	if err := waitForParentExit(pid); err != nil {
+		finishHelper(self, stateBackup)
 		return 1
 	}
 	lock, err := acquireInstallLockWait(root, 10*time.Second)
 	if err != nil {
+		finishHelper(self, stateBackup)
 		return 1
 	}
 	defer lock.release()
-
-	// If the parent failed before removing the finalization state, leave its
-	// retry state and uninstall entry untouched.
-	if _, err := os.Lstat(statePath); err == nil {
-		scheduleSelfDelete(self, filepath.Dir(self))
-		return 0
-	} else if !errors.Is(err, os.ErrNotExist) {
+	manifest, _, payloadFile, err := loadPayload()
+	if err != nil {
+		finishHelper(self, stateBackup)
 		return 1
 	}
-
+	defer payloadFile.Close()
+	regLock, err := acquireRegistrationLockWait(manifest, 10*time.Second)
+	if err != nil {
+		finishHelper(self, stateBackup)
+		return 1
+	}
+	defer regLock.release()
+	snap, err := snapshotUninstall(manifest)
+	if err != nil {
+		finishHelper(self, stateBackup)
+		return 1
+	}
+	if err := deleteUninstallEntry(manifest); err != nil {
+		_ = restoreUninstallSnapshot(manifest, snap)
+		finishHelper(self, stateBackup)
+		return 1
+	}
+	if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = restoreUninstallSnapshot(manifest, snap)
+		finishHelper(self, stateBackup)
+		return 1
+	}
 	if err := os.Remove(exePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Restore the retry entry when the installed uninstaller is still
 		// locked or otherwise cannot be deleted yet.
-		var restoreErrs []error
+		restored := true
 		if err := copyFileContents(stateBackup, statePath, 0o600); err != nil {
-			restoreErrs = append(restoreErrs, err)
+			restored = false
 		}
-		manifest, _, payloadFile, loadErr := loadPayload()
-		if loadErr == nil {
-			if err := applyUninstallEntry(manifest, root, exePath); err != nil {
-				restoreErrs = append(restoreErrs, err)
-			}
-			_ = payloadFile.Close()
-		} else {
-			restoreErrs = append(restoreErrs, loadErr)
+		if err := restoreUninstallSnapshot(manifest, snap); err != nil {
+			restored = false
 		}
-		scheduleSelfDelete(self, filepath.Dir(self))
-		if len(restoreErrs) > 0 {
+		if restored {
+			finishHelper(self, stateBackup)
 			return 1
 		}
+		scheduleSelfDelete(self, filepath.Dir(self))
 		return 1
 	}
-
 	if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
 		entries, readErr := os.ReadDir(root)
 		if readErr != nil || len(entries) == 0 {
-			scheduleSelfDelete(self, filepath.Dir(self))
+			finishHelper(self, stateBackup)
 			return 1
 		}
 	}
-	scheduleSelfDelete(self, filepath.Dir(self))
+	finishHelper(self, stateBackup)
 	return 0
 }

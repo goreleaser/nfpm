@@ -493,6 +493,11 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 		return err
 	}
 	defer lock.release()
+	regLock, err := acquireRegistrationLock(m)
+	if err != nil {
+		return err
+	}
+	defer regLock.release()
 	rootInfo, err := os.Stat(root)
 	rootExists := err == nil
 	if err == nil && !rootInfo.IsDir() {

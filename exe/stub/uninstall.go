@@ -137,6 +137,11 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 		return err
 	}
 	defer lock.release()
+	regLock, err := acquireRegistrationLock(m)
+	if err != nil {
+		return err
+	}
+	defer regLock.release()
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
@@ -207,20 +212,30 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	finish := func() error {
 		// Record finalization before touching the registry so a retry after a
 		// failed registry deletion resumes here without re-running hooks.
+		fingerprint, err := uninstallFingerprint(m, p)
+		if err != nil {
+			return err
+		}
 		if !(stateExists && state.Finalizing) && (stateExists || rootExists) {
 			finalizing := state
 			finalizing.Name = m.Name
+			finalizing.ManifestHash = fingerprint
 			finalizing.Finalizing = true
 			if err := writeState(statePath, finalizing); err != nil {
 				return fmt.Errorf("writing uninstall finalization state: %w", err)
 			}
 			state.Finalizing = true
+			state.ManifestHash = fingerprint
 		}
 		if selfOwned {
+			// The installed uninstaller cannot delete itself. Hand cleanup to
+			// the detached helper and leave the finalization state and
+			// uninstall entry in place until that helper commits the removal.
 			step("Finishing uninstall")
 			if err := prepareSelfCleanup(exePath, root, statePath); err != nil {
 				return fmt.Errorf("starting uninstall cleanup: %w", err)
 			}
+			return nil
 		}
 		snap, err := snapshotUninstall(m)
 		if err != nil {
@@ -238,9 +253,6 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			}
 			return err
 		}
-		if selfOwned {
-			return nil
-		}
 		step("Removing install folder")
 		if err := removeOwnedFile(filepath.Join(root, exeformat.UninstallerName)); err != nil {
 			// Restore the finalization state and actual uninstall entry so
@@ -249,6 +261,7 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			var restoreErrs []error
 			finalizing := state
 			finalizing.Name = m.Name
+			finalizing.ManifestHash = fingerprint
 			finalizing.Finalizing = true
 			if stateExists || rootExists {
 				if writeErr := writeState(statePath, finalizing); writeErr != nil {
@@ -433,6 +446,10 @@ func scheduleSelfDelete(exePath, root string) {
 		return
 	}
 	cmd := exec.Command(cmdPath)
+	// The helper runs with its working directory set to the temporary helper
+	// folder. Start the deleter from its parent so rmdir can remove that
+	// folder after the helper exits.
+	cmd.Dir = filepath.Dir(root)
 	cmd.Env = append(os.Environ(),
 		"NFPM_SELF_DELETE_EXE="+exePath,
 		"NFPM_SELF_DELETE_ROOT="+root,
