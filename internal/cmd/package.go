@@ -334,6 +334,12 @@ func ensureTargetNotInput(target string, contents files.Contents) error {
 		if c == nil || c.Source == "" {
 			continue
 		}
+		switch c.Type {
+		case files.TypeRPMGhost, files.TypeSymlink, files.TypeDir, files.TypeImplicitDir:
+			// These entries encode metadata or link text, not file bytes read
+			// by the selected packager.
+			continue
+		}
 		srcInfo, err := os.Stat(c.Source)
 		if err != nil || srcInfo.IsDir() {
 			continue

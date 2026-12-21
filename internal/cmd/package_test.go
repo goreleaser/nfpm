@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anchore/ar"
 	goversion "github.com/caarlos0/go-version"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -151,6 +152,59 @@ func TestCLIDebHandlesLiteralGlobFilename(t *testing.T) {
 	data, err := os.ReadFile(out)
 	require.NoError(t, err)
 	assert.True(t, bytes.HasPrefix(data, []byte("!<arch>\n")))
+}
+
+func TestCLIDebRebuildAllowsSymlinkTextMatchingTarget(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "linktest.deb")
+	configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
+		Name: "linktest", Arch: "amd64", Version: "1.0.0",
+		Description: "symlink target test", Maintainer: "Tester",
+		Overridables: nfpm.Overridables{
+			Contents: files.Contents{{
+				Source:      out,
+				Destination: "/usr/lib/linktest/link",
+				Type:        files.TypeSymlink,
+			}},
+		},
+	}})
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.ToSlash(out), debSymlinkTarget(t, data, "usr/lib/linktest/link"))
+}
+
+func debSymlinkTarget(t *testing.T, deb []byte, wantName string) string {
+	t.Helper()
+	tr, err := ar.NewReader(bytes.NewReader(deb))
+	require.NoError(t, err)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			require.Fail(t, "data.tar.gz not found in deb")
+		}
+		require.NoError(t, err)
+		if strings.TrimSuffix(hdr.Name, "/") != "data.tar.gz" {
+			continue
+		}
+		compressed, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		gz, err := gzip.NewReader(bytes.NewReader(compressed))
+		require.NoError(t, err)
+		tarReader := tar.NewReader(gz)
+		for {
+			hdr, err := tarReader.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+			if hdr.Typeflag == tar.TypeSymlink && strings.HasSuffix(hdr.Name, wantName) {
+				return hdr.Linkname
+			}
+		}
+		require.Failf(t, "symlink not found", wantName)
+	}
 }
 
 func exePayloadEntries(t *testing.T, data []byte) []string {

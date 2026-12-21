@@ -4,6 +4,8 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +61,7 @@ type preparedPayload struct {
 
 type installState struct {
 	Name           string   `json:"name,omitempty"`
+	ManifestHash   string   `json:"manifest_hash,omitempty"`
 	Finalizing     bool     `json:"finalizing,omitempty"`
 	PreRemoveDone  bool     `json:"preremove_done,omitempty"`
 	ConfigRemoved  bool     `json:"config_removed,omitempty"`
@@ -66,6 +69,24 @@ type installState struct {
 	Files          []string `json:"files,omitempty"`
 	Dirs           []string `json:"dirs,omitempty"`
 	Shortcuts      []string `json:"shortcuts,omitempty"`
+}
+
+func uninstallFingerprint(m *exeformat.Manifest, p *preparedPayload) (string, error) {
+	identity := struct {
+		Manifest   exeformat.Manifest `json:"manifest"`
+		PreRemove  []byte             `json:"preremove,omitempty"`
+		PostRemove []byte             `json:"postremove,omitempty"`
+	}{
+		Manifest:   *m,
+		PreRemove:  p.preRemove,
+		PostRemove: p.postRemove,
+	}
+	data, err := json.Marshal(identity)
+	if err != nil {
+		return "", fmt.Errorf("encoding installer identity: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func preparePayload(zr *zip.Reader, m *exeformat.Manifest) (*preparedPayload, error) {
@@ -467,6 +488,11 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	if err != nil {
 		return err
 	}
+	lock, err := acquireInstallLock(root)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
 	rootInfo, err := os.Stat(root)
 	rootExists := err == nil
 	if err == nil && !rootInfo.IsDir() {
@@ -903,7 +929,11 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	sort.Strings(stateFiles)
 	sort.Strings(stateDirs)
 	sort.Strings(stateShortcuts)
-	if err := writeState(statePath, installState{Name: m.Name, Files: stateFiles, Dirs: stateDirs, Shortcuts: stateShortcuts}); err != nil {
+	manifestHash, err := uninstallFingerprint(m, p)
+	if err != nil {
+		return rollback(err)
+	}
+	if err := writeState(statePath, installState{Name: m.Name, ManifestHash: manifestHash, Files: stateFiles, Dirs: stateDirs, Shortcuts: stateShortcuts}); err != nil {
 		return rollback(fmt.Errorf("writing install state: %w", err))
 	}
 
@@ -1092,6 +1122,15 @@ func copyFileContents(src, dst string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+	if info, err := os.Stat(dst); err == nil {
+		if info.Mode().Perm()&0o200 == 0 {
+			if err := os.Chmod(dst, info.Mode().Perm()|0o200); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -1105,7 +1144,9 @@ func copyFileContents(src, dst string, mode os.FileMode) error {
 		return closeErr
 	}
 	if mode.Perm() != 0 {
-		_ = os.Chmod(dst, mode.Perm())
+		if err := os.Chmod(dst, mode.Perm()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

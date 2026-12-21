@@ -33,6 +33,9 @@ func main() {
 	initiatingProfile := ""
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
+		if strings.EqualFold(arg, cleanupAfterExitFlag) {
+			os.Exit(runCleanupAfterExit())
+		}
 		switch strings.ToLower(arg) {
 		case "/quiet", "/qn", "/s":
 			quiet = true

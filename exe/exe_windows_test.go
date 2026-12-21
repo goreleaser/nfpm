@@ -4,6 +4,7 @@ package exe_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,6 +150,13 @@ func writeTempScript(t *testing.T, content string) string {
 	return path
 }
 
+func writeTempCmdScript(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hook.cmd")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
 func cleanupInstall(t *testing.T, root string, env map[string]string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -167,6 +175,30 @@ func cleanupInstall(t *testing.T, root string, env map[string]string) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	})
+}
+
+func waitForPath(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}
+
+func waitForPathGone(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s to be removed", path)
 }
 
 func regQuery(t *testing.T, key, value string) (string, bool) {
@@ -647,14 +679,9 @@ func TestWindowsInstallerUninstallRetriesAfterPostRemoveFailure(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "postremove-marker")
 	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_RETRY_MARKER": marker}
 	cleanupInstall(t, root, env)
-	script := `if (-not (Test-Path -LiteralPath $env:NFPM_RETRY_MARKER)) {
-  Set-Content -LiteralPath $env:NFPM_RETRY_MARKER -Value 'first'
-  exit 1
-}
-exit 0`
 	installer := buildTestInstallerWith(t, "TestAppRetry", true, "TestAppRetry", map[string]string{"app.txt": "v1"}, "",
 		func(info *nfpm.Info) {
-			info.Scripts.PostRemove = writeTempScript(t, script)
+			info.Scripts.PostRemove = writeTempCmdScript(t, "@echo off\r\nif exist \"%NFPM_RETRY_MARKER%\" exit /b 0\r\necho first> \"%NFPM_RETRY_MARKER%\"\r\nexit /b 1\r\n")
 		})
 	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
 	uninstaller := filepath.Join(root, exeformat.UninstallerName)
@@ -740,10 +767,9 @@ func TestWindowsInstallerUninstallKeepsEntryWhenStateLocked(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "hook-runs.txt")
 	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_HOOK_MARKER": marker}
 	cleanupInstall(t, root, env)
-	script := `Add-Content -LiteralPath $env:NFPM_HOOK_MARKER -Value 'run'`
 	installer := buildTestInstallerWith(t, "TestAppLocked", true, "TestAppLocked", map[string]string{"app.txt": "app"}, "",
 		func(info *nfpm.Info) {
-			info.Scripts.PostRemove = writeTempScript(t, script)
+			info.Scripts.PostRemove = writeTempCmdScript(t, "@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n")
 		})
 	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
 	statePath := filepath.Join(root, exeformat.StateName)
@@ -814,10 +840,9 @@ func TestWindowsInstallerRegistryDeleteFailureSkipsCompletedHooks(t *testing.T) 
 	marker := filepath.Join(t.TempDir(), "hook-runs.txt")
 	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_HOOK_MARKER": marker}
 	cleanupInstall(t, root, env)
-	script := `Add-Content -LiteralPath $env:NFPM_HOOK_MARKER -Value 'run'`
 	installer := buildTestInstallerWith(t, "TestAppRegRetry", true, "TestAppRegRetry", map[string]string{"app.txt": "app"}, "",
 		func(info *nfpm.Info) {
-			info.Scripts.PostRemove = writeTempScript(t, script)
+			info.Scripts.PostRemove = writeTempCmdScript(t, "@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n")
 		})
 	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
 	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppRegRetry`
@@ -883,7 +908,12 @@ func TestWindowsInstallerRollbackRestoresFileMode(t *testing.T) {
 	require.NoError(t, os.Chmod(appPath, 0o444))
 	before, err := os.Stat(appPath)
 	require.NoError(t, err)
-	v2 := buildTestInstallerWith(t, "TestAppRollbackMode", true, "TestAppRollbackMode", map[string]string{"app.txt": "v2"}, "exit 3", nil)
+	v2 := buildTestInstallerWith(t, "TestAppRollbackMode", true, "TestAppRollbackMode", map[string]string{"app.txt": "v2"}, "",
+		func(info *nfpm.Info) {
+			script := filepath.Join(t.TempDir(), "readonly.cmd")
+			require.NoError(t, os.WriteFile(script, []byte("@echo off\r\nattrib +R \"%NFPM_INSTALL_DIR%\\app.txt\"\r\nexit /b 3\r\n"), 0o600))
+			info.Scripts.PostInstall = script
+		})
 	assert.NotZero(t, runInstaller(t, v2, t.TempDir(), env, "/quiet"))
 	assert.Equal(t, "v1", readFileString(t, appPath))
 	after, err := os.Stat(appPath)
@@ -1414,20 +1444,19 @@ func TestWindowsInstallerUninstallKeepsEntryWhenInstalledUninstallerLocked(t *te
 	marker := filepath.Join(t.TempDir(), "hook-runs.txt")
 	env := map[string]string{"LOCALAPPDATA": localAppData, "NFPM_HOOK_MARKER": marker}
 	cleanupInstall(t, root, env)
-	script := `Add-Content -LiteralPath $env:NFPM_HOOK_MARKER -Value 'run'`
 	v1 := buildTestInstallerWith(t, "TestAppLockedUninst", true, "TestAppLockedUninst", map[string]string{"app.txt": "v1"}, "",
 		func(info *nfpm.Info) {
 			info.Version = "1.2.3"
 			info.EXE.DisplayName = "TestApp v1"
 			info.EXE.Publisher = "Publisher v1"
-			info.Scripts.PostRemove = writeTempScript(t, script)
+			info.Scripts.PostRemove = writeTempCmdScript(t, "@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n")
 		})
 	v2 := buildTestInstallerWith(t, "TestAppLockedUninst", true, "TestAppLockedUninst", map[string]string{"app.txt": "v2"}, "",
 		func(info *nfpm.Info) {
 			info.Version = "1.2.4"
 			info.EXE.DisplayName = "TestApp v2"
 			info.EXE.Publisher = "Publisher v2"
-			info.Scripts.PostRemove = writeTempScript(t, script)
+			info.Scripts.PostRemove = writeTempCmdScript(t, "@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n")
 		})
 	require.Zero(t, runInstaller(t, v1, t.TempDir(), env, "/quiet"))
 	require.Zero(t, runInstaller(t, v2, t.TempDir(), env, "/quiet"))
@@ -1442,7 +1471,7 @@ func TestWindowsInstallerUninstallKeepsEntryWhenInstalledUninstallerLocked(t *te
 			_ = windows.CloseHandle(handle)
 		}
 	})
-	assert.NotZero(t, runInstaller(t, v1, t.TempDir(), env, "/uninstall", "/quiet"))
+	assert.NotZero(t, runInstaller(t, v2, t.TempDir(), env, "/uninstall", "/quiet"))
 	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppLockedUninst`
 	out, ok := regQuery(t, regKey, "DisplayName")
 	assert.True(t, ok, "uninstall entry must be restored when the installed uninstaller cannot be removed: %s", out)
@@ -1458,7 +1487,7 @@ func TestWindowsInstallerUninstallKeepsEntryWhenInstalledUninstallerLocked(t *te
 	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "postremove should have run once")
 	require.NoError(t, windows.CloseHandle(handle))
 	closed = true
-	require.Zero(t, runInstaller(t, v1, t.TempDir(), env, "/uninstall", "/quiet"))
+	require.Zero(t, runInstaller(t, v2, t.TempDir(), env, "/uninstall", "/quiet"))
 	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "completed hook must not run again")
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1493,4 +1522,242 @@ func TestWindowsInstallerUninstallFromInstalledCopyWithoutRegistryEntry(t *testi
 	}
 	_, err := os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestWindowsInstallerRejectsConcurrentInstall(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppConcurrent")
+	marker := filepath.Join(t.TempDir(), "lock-ready")
+	release := filepath.Join(t.TempDir(), "lock-release")
+	env := map[string]string{
+		"LOCALAPPDATA":      localAppData,
+		"NFPM_LOCK_READY":   marker,
+		"NFPM_LOCK_RELEASE": release,
+	}
+	cleanupInstall(t, root, env)
+	script := filepath.Join(t.TempDir(), "barrier.cmd")
+	require.NoError(t, os.WriteFile(script, []byte("@echo off\r\ntype nul > \"%NFPM_LOCK_READY%\"\r\n:wait\r\nif exist \"%NFPM_LOCK_RELEASE%\" goto done\r\n%SystemRoot%\\System32\\ping.exe -n 1 127.0.0.1 >NUL\r\ngoto wait\r\n:done\r\n"), 0o600))
+	v1 := buildTestInstallerWith(t, "TestAppConcurrent", true, "TestAppConcurrent", map[string]string{"first.txt": "first"}, "",
+		func(info *nfpm.Info) {
+			info.Scripts.PreInstall = script
+		})
+	v2 := buildTestInstallerWith(t, "TestAppConcurrent", true, "TestAppConcurrent", map[string]string{"second.txt": "second"}, "", nil)
+	first := exec.Command(v1, "/quiet")
+	first.Dir = t.TempDir()
+	first.Env = withEnv(env)
+	require.NoError(t, first.Start())
+	done := make(chan error, 1)
+	go func() { done <- first.Wait() }()
+	finished := false
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release"), 0o600)
+		if !finished {
+			_ = first.Process.Kill()
+			<-done
+		}
+	})
+	waitForPath(t, marker, 10*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	second := exec.CommandContext(ctx, v2, "/quiet")
+	second.Dir = t.TempDir()
+	second.Env = withEnv(env)
+	out, err := second.CombinedOutput()
+	require.NoError(t, ctx.Err(), "second installer must not block on the active lock")
+	require.Error(t, err, "second installer must reject the busy install: %s", out)
+	assert.Contains(t, string(out), "in progress")
+
+	require.NoError(t, os.WriteFile(release, []byte("release"), 0o600))
+	select {
+	case err := <-done:
+		finished = true
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("first installer did not finish after releasing the hook")
+	}
+	assert.Equal(t, "first", readFileString(t, filepath.Join(root, "first.txt")))
+	_, err = os.Stat(filepath.Join(root, "second.txt"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForPathGone(t, root, 10*time.Second)
+}
+
+func TestWindowsInstallerRejectsConcurrentUninstall(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppConcurrentUninst")
+	marker := filepath.Join(t.TempDir(), "unlock-ready")
+	release := filepath.Join(t.TempDir(), "unlock-release")
+	env := map[string]string{
+		"LOCALAPPDATA":        localAppData,
+		"NFPM_UNLOCK_READY":   marker,
+		"NFPM_UNLOCK_RELEASE": release,
+	}
+	cleanupInstall(t, root, env)
+	script := filepath.Join(t.TempDir(), "barrier.cmd")
+	require.NoError(t, os.WriteFile(script, []byte("@echo off\r\ntype nul > \"%NFPM_UNLOCK_READY%\"\r\n:wait\r\nif exist \"%NFPM_UNLOCK_RELEASE%\" goto done\r\n%SystemRoot%\\System32\\ping.exe -n 1 127.0.0.1 >NUL\r\ngoto wait\r\n:done\r\n"), 0o600))
+	installer := buildTestInstallerWith(t, "TestAppConcurrentUninst", true, "TestAppConcurrentUninst", map[string]string{"app.txt": "app"}, "",
+		func(info *nfpm.Info) {
+			info.Scripts.PreRemove = script
+		})
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	first := exec.Command(uninstaller, "/uninstall", "/quiet")
+	first.Dir = t.TempDir()
+	first.Env = withEnv(env)
+	require.NoError(t, first.Start())
+	done := make(chan error, 1)
+	go func() { done <- first.Wait() }()
+	finished := false
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release"), 0o600)
+		if !finished {
+			_ = first.Process.Kill()
+			<-done
+		}
+	})
+	waitForPath(t, marker, 10*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	second := exec.CommandContext(ctx, uninstaller, "/uninstall", "/quiet")
+	second.Dir = t.TempDir()
+	second.Env = withEnv(env)
+	out, err := second.CombinedOutput()
+	require.NoError(t, ctx.Err(), "second uninstall must not block on the active lock")
+	require.Error(t, err, "second uninstall must reject the busy install: %s", out)
+	assert.Contains(t, string(out), "in progress")
+
+	require.NoError(t, os.WriteFile(release, []byte("release"), 0o600))
+	select {
+	case err := <-done:
+		finished = true
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("first uninstall did not finish after releasing the hook")
+	}
+	waitForPathGone(t, root, 10*time.Second)
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppConcurrentUninst`
+	_, ok := regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
+}
+
+func TestWindowsInstallerRejectsStaleUninstallerCopy(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppUpgradeHooks")
+	marker := filepath.Join(t.TempDir(), "upgrade-hooks.txt")
+	v1Config := filepath.Join(localAppData, "TestAppUpgradeHooksV1")
+	v2Config := filepath.Join(localAppData, "TestAppUpgradeHooksV2")
+	env := map[string]string{
+		"LOCALAPPDATA":     localAppData,
+		"NFPM_HOOK_MARKER": marker,
+	}
+	cleanupInstall(t, root, env)
+	t.Cleanup(func() {
+		_ = os.RemoveAll(v1Config)
+		_ = os.RemoveAll(v2Config)
+	})
+	require.NoError(t, os.MkdirAll(v1Config, 0o755))
+	require.NoError(t, os.MkdirAll(v2Config, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(v1Config, "settings.txt"), []byte("v1"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(v2Config, "settings.txt"), []byte("v2"), 0o600))
+	makeHook := func(version string) string {
+		script := filepath.Join(t.TempDir(), version+".cmd")
+		require.NoError(t, os.WriteFile(script, []byte("@echo off\r\necho "+version+">> \"%NFPM_HOOK_MARKER%\"\r\n"), 0o600))
+		return script
+	}
+	v1 := buildTestInstallerWith(t, "TestAppUpgradeHooks", true, "TestAppUpgradeHooks", map[string]string{"app.txt": "v1"}, "",
+		func(info *nfpm.Info) {
+			info.Version = "1.0.0"
+			info.EXE.ConfigPath = `%LOCALAPPDATA%\TestAppUpgradeHooksV1`
+			info.Scripts.PreRemove = makeHook("v1")
+		})
+	v2 := buildTestInstallerWith(t, "TestAppUpgradeHooks", true, "TestAppUpgradeHooks", map[string]string{"app.txt": "v2"}, "",
+		func(info *nfpm.Info) {
+			info.Version = "2.0.0"
+			info.EXE.ConfigPath = `%LOCALAPPDATA%\TestAppUpgradeHooksV2`
+			info.Scripts.PreRemove = makeHook("v2")
+		})
+	require.Zero(t, runInstaller(t, v1, t.TempDir(), env, "/quiet"))
+	require.Zero(t, runInstaller(t, v2, t.TempDir(), env, "/quiet"))
+	stateV2 := readFileString(t, filepath.Join(root, exeformat.StateName))
+
+	assert.NotZero(t, runInstaller(t, v1, t.TempDir(), env, "/uninstall", "/quiet", "/remove-config"))
+	assert.Equal(t, "v2", readFileString(t, filepath.Join(root, "app.txt")))
+	assert.Equal(t, stateV2, readFileString(t, filepath.Join(root, exeformat.StateName)))
+	_, err := os.Stat(marker)
+	assert.ErrorIs(t, err, os.ErrNotExist, "stale uninstaller must not run hooks")
+	_, err = os.Stat(v1Config)
+	assert.NoError(t, err)
+	_, err = os.Stat(v2Config)
+	assert.NoError(t, err)
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppUpgradeHooks`
+	out, ok := regQuery(t, regKey, "DisplayVersion")
+	require.True(t, ok, out)
+	assert.Contains(t, out, "2.0.0")
+
+	require.Zero(t, runInstaller(t, v2, t.TempDir(), env, "/uninstall", "/quiet", "/remove-config"))
+	waitForPathGone(t, root, 10*time.Second)
+	assert.Equal(t, "v2", strings.TrimSpace(readFileString(t, marker)))
+	_, err = os.Stat(v2Config)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(v1Config)
+	assert.NoError(t, err)
+	_, ok = regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
+}
+
+func TestWindowsInstallerInstalledCopyCleanupRetriesWhenLocked(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppInstalledLocked")
+	marker := filepath.Join(t.TempDir(), "locked-hook.txt")
+	env := map[string]string{
+		"LOCALAPPDATA":     localAppData,
+		"NFPM_HOOK_MARKER": marker,
+	}
+	cleanupInstall(t, root, env)
+	script := filepath.Join(t.TempDir(), "hook.cmd")
+	require.NoError(t, os.WriteFile(script, []byte("@echo off\r\necho run>> \"%NFPM_HOOK_MARKER%\"\r\n"), 0o600))
+	installer := buildTestInstallerWith(t, "TestAppInstalledLocked", true, "TestAppInstalledLocked", map[string]string{"app.txt": "app"}, "",
+		func(info *nfpm.Info) {
+			info.Scripts.PostRemove = script
+		})
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	uninstallerPtr, err := windows.UTF16PtrFromString(uninstaller)
+	require.NoError(t, err)
+	handle, err := windows.CreateFile(uninstallerPtr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	require.NoError(t, err)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = windows.CloseHandle(handle)
+		}
+	})
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	statePath := filepath.Join(root, exeformat.StateName)
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestAppInstalledLocked`
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, stateErr := os.Stat(statePath)
+		_, regOK := regQuery(t, regKey, "DisplayName")
+		if stateErr == nil && regOK {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, err = os.Stat(statePath)
+	require.NoError(t, err, "cleanup failure must restore the finalization state for retry")
+	out, ok := regQuery(t, regKey, "DisplayName")
+	require.True(t, ok, "cleanup failure must restore the uninstall entry for retry: %s", out)
+	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "hook must run once")
+	require.NoError(t, windows.CloseHandle(handle))
+	closed = true
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	waitForPathGone(t, root, 10*time.Second)
+	assert.Len(t, strings.Split(strings.TrimSpace(readFileString(t, marker)), "\n"), 1, "retry must not rerun completed hooks")
+	_, ok = regQuery(t, regKey, "DisplayName")
+	assert.False(t, ok)
 }

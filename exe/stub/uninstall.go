@@ -132,6 +132,11 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	if err != nil {
 		return err
 	}
+	lock, err := acquireInstallLock(root)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
@@ -151,6 +156,15 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	}
 	if stateExists && !strings.EqualFold(state.Name, m.Name) {
 		return fmt.Errorf("install folder %q is owned by package %q, not %q", root, state.Name, m.Name)
+	}
+	if stateExists {
+		fingerprint, err := uninstallFingerprint(m, p)
+		if err != nil {
+			return err
+		}
+		if state.ManifestHash != fingerprint {
+			return fmt.Errorf("package %q is installed from a different release; run %q to uninstall it", m.Name, filepath.Join(root, exeformat.UninstallerName))
+		}
 	}
 	selfOwned := samePath(exePath, filepath.Join(root, exeformat.UninstallerName))
 	statePath := filepath.Join(root, exeformat.StateName)
@@ -202,6 +216,12 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			}
 			state.Finalizing = true
 		}
+		if selfOwned {
+			step("Finishing uninstall")
+			if err := prepareSelfCleanup(exePath, root, statePath); err != nil {
+				return fmt.Errorf("starting uninstall cleanup: %w", err)
+			}
+		}
 		snap, err := snapshotUninstall(m)
 		if err != nil {
 			return fmt.Errorf("snapshotting uninstall entry: %w", err)
@@ -219,8 +239,6 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			return err
 		}
 		if selfOwned {
-			step("Finishing uninstall")
-			scheduleSelfDelete(exePath, root)
 			return nil
 		}
 		step("Removing install folder")
