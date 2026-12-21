@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -120,9 +121,12 @@ func validateInstallDir(info *nfpm.Info) error {
 func mapPackageDestination(info *nfpm.Info, dest string) (root, defaultDir, rel string) {
 	root, defaultDir, rel = mapDestination(dest, is64bit(info.Arch))
 	if !info.MSI.PerUser && root == programFilesFolder(info) {
-		dir := installDirPath(info)
-		if len(rel) > len(dir) && rel[len(dir)] == '/' && strings.EqualFold(rel[:len(dir)], dir) {
-			return installFolder, "", rel[len(dir)+1:]
+		// Compare folder by folder: names that fold to the same spelling
+		// can differ in byte length.
+		dirs := installDirSegments(info)
+		parts := strings.SplitN(rel, "/", len(dirs)+1)
+		if len(parts) > len(dirs) && slices.EqualFunc(parts[:len(dirs)], dirs, strings.EqualFold) {
+			return installFolder, "", parts[len(dirs)]
 		}
 	}
 	return root, defaultDir, rel

@@ -549,26 +549,38 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, []string{"My Application", "My Company", "Programs", "."}, chain(t, db))
 	})
 
-	t.Run("nested shares parents with explicit contents", func(t *testing.T) {
-		info := exampleInfo()
-		info.MSI.InstallDir = `My Company\My Application`
-		info.Contents = []*files.Content{
-			{Source: "../testdata/fake", Destination: "/app.exe"},
-			{Source: "../testdata/whatever.conf", Destination: "/Program Files/My Company/shared.conf"},
-		}
-		db := buildDB(t, info)
-		installParent, _ := parentOf(t, db, "INSTALLFOLDER")
-		comp := componentFor(t, db, "shared.conf")
-		require.Equal(t, installParent, comp["Directory_"],
-			"a file in the install folder's parent must reuse its Directory row")
-		var companyDirs int
-		for _, r := range tableRows(t, db, "Directory") {
-			if longName(r["DefaultDir"]) == "My Company" {
-				companyDirs++
+	for _, tc := range []struct{ name, installDir, dest, parent string }{
+		{
+			"nested shares parents with explicit contents",
+			`My Company\My Application`, "/Program Files/My Company/shared.conf", "My Company",
+		},
+		{
+			"nested shares parents with explicit contents in another case",
+			`My Company\My Application`, "/Program Files/my company/shared.conf", "My Company",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{
+				{Source: "../testdata/fake", Destination: "/app.exe"},
+				{Source: "../testdata/whatever.conf", Destination: tc.dest},
 			}
-		}
-		require.Equal(t, 1, companyDirs)
-	})
+			db := buildDB(t, info)
+			installParent, _ := parentOf(t, db, "INSTALLFOLDER")
+			comp := componentFor(t, db, "shared.conf")
+			require.Equal(t, installParent, comp["Directory_"],
+				"a file in the install folder's parent must reuse its Directory row")
+			var parentDirs []string
+			for _, r := range tableRows(t, db, "Directory") {
+				if long := longName(r["DefaultDir"]); strings.EqualFold(long, tc.parent) {
+					parentDirs = append(parentDirs, long)
+				}
+			}
+			require.Equal(t, []string{tc.parent}, parentDirs,
+				"the folder keeps the install_dir spelling and is declared once")
+		})
+	}
 
 	t.Run("nested explicit subtree uses INSTALLFOLDER", func(t *testing.T) {
 		info := exampleInfo()
@@ -579,6 +591,24 @@ func TestInstallFolder(t *testing.T) {
 		db := buildDB(t, info)
 		require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
 	})
+
+	// Names can fold to the same spelling with different UTF-8 lengths: the
+	// long s (U+017F) is two bytes and folds to "s".
+	for _, tc := range []struct{ name, installDir, dest string }{
+		{"explicit subtree folds to a different byte length", "\u017fuite", "/Program Files/Suite/shared.conf"},
+		{"nested explicit subtree folds to a different byte length", "Company/\u017fuite", "/Program Files/Company/Suite/shared.conf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{
+				{Source: "../testdata/fake", Destination: "/app.exe"},
+				{Source: "../testdata/whatever.conf", Destination: tc.dest},
+			}
+			db := buildDB(t, info)
+			require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "shared.conf")["Directory_"])
+		})
+	}
 }
 
 func TestInstallDirInvalid(t *testing.T) {

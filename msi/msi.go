@@ -326,10 +326,10 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 // directory and parents it per the install scope: Program Files (the
 // platform's 64- or 32-bit one) for per-machine installs, the user's
 // "%LOCALAPPDATA%\Programs" for per-user installs. A nested install_dir such
-// as "Company\Product" declares one directory per parent folder, with the
-// same IDs addContents derives for that path, so contents placed there
-// explicitly share them. It returns the set of directory IDs already declared
-// so addContents does not redeclare them.
+// as "Company\Product" declares one directory per parent folder through
+// ids.dirID, the lookup addContents uses, so contents placed there explicitly
+// share them however they spell the path. It returns the set of directory IDs
+// already declared so addContents does not redeclare them.
 func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) (map[string]bool, error) {
 	created := map[string]bool{installFolder: true}
 	segments := installDirSegments(info)
@@ -358,7 +358,7 @@ func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) (
 	accum := root
 	for _, seg := range parents {
 		accum += "/" + seg
-		id, err := ids.id("d", accum)
+		id, err := ids.dirID(accum)
 		if err != nil {
 			return nil, err
 		}
@@ -603,10 +603,11 @@ func validateDestinations(info *nfpm.Info) (map[string]bool, error) {
 // silently sharing a directory, component, or file row.
 type idTable struct {
 	seeds map[string]string
+	dirs  map[string]string
 }
 
 func newIDTable() *idTable {
-	return &idTable{seeds: map[string]string{}}
+	return &idTable{seeds: map[string]string{}, dirs: map[string]string{}}
 }
 
 // id returns the identifier for seed under prefix, or an error when another
@@ -620,6 +621,23 @@ func (t *idTable) id(prefix, seed string) (string, error) {
 	return id, nil
 }
 
+// dirID returns the Directory identifier for a directory path below a root
+// directory ID, such as "ProgramFiles64Folder/Company". Windows folder names
+// are case-insensitive, so every spelling of a path gets the identifier
+// derived from the first one seen.
+func (t *idTable) dirID(dirPath string) (string, error) {
+	key := strings.ToLower(dirPath)
+	if id, ok := t.dirs[key]; ok {
+		return id, nil
+	}
+	id, err := t.id("d", dirPath)
+	if err != nil {
+		return "", err
+	}
+	t.dirs[key] = id
+	return id, nil
+}
+
 // addContents maps every content file to a directory/component/file in the MSI,
 // honoring well-known Windows destination prefixes. Returns a placement map
 // keyed by normalized destination path.
@@ -630,7 +648,6 @@ func addContents(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids 
 		versions[destinationKey(dest)] = version
 	}
 	warnedPermanent := map[string]bool{}
-	directoryIDs := map[string]string{}
 	is64 := is64bit(info.Arch)
 
 	for _, content := range info.Contents {
@@ -685,14 +702,9 @@ func addContents(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids 
 				continue
 			}
 			accum = accum + "/" + seg
-			dirID, exists := directoryIDs[strings.ToLower(accum)]
-			if !exists {
-				var err error
-				dirID, err = ids.id("d", accum)
-				if err != nil {
-					return nil, err
-				}
-				directoryIDs[strings.ToLower(accum)] = dirID
+			dirID, err := ids.dirID(accum)
+			if err != nil {
+				return nil, err
 			}
 			if !createdDirs[dirID] {
 				b.Directory(parentID).Subdirectory(dirID, seg)
