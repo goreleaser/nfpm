@@ -182,6 +182,121 @@ func regQuery(t *testing.T, key, value string) (string, bool) {
 	return string(out), true
 }
 
+func sendMessageTimeout(hwnd, msg uintptr, timeout time.Duration) (uintptr, error) {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	sendMessageTimeoutProc := user32.NewProc("SendMessageTimeoutW")
+	const smtoAbortIfHung = 0x0002
+	var result uintptr
+	ok, _, callErr := sendMessageTimeoutProc.Call(
+		hwnd, msg, 0, 0, smtoAbortIfHung,
+		uintptr(timeout/time.Millisecond), uintptr(unsafe.Pointer(&result)),
+	)
+	if ok == 0 {
+		return 0, fmt.Errorf("SendMessageTimeoutW failed: %v", callErr)
+	}
+	return result, nil
+}
+
+func runInteractiveUninstaller(uninstaller, workDir string, env map[string]string, title string, clearCheckbox bool, exitTimeout time.Duration) error {
+	cmd := exec.Command(uninstaller, "/uninstall", "/remove-config")
+	cmd.Dir = workDir
+	cmd.Env = withEnv(env)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("starting interactive uninstaller: %w", err)
+	}
+	var waitErr error
+	done := make(chan struct{})
+	go func() {
+		waitErr = cmd.Wait()
+		close(done)
+	}()
+	waited := false
+	defer func() {
+		if waited {
+			return
+		}
+		_ = cmd.Process.Kill()
+		<-done
+	}()
+
+	user32 := syscall.NewLazyDLL("user32.dll")
+	findWindow := user32.NewProc("FindWindowW")
+	getDlgItem := user32.NewProc("GetDlgItem")
+	className, err := syscall.UTF16PtrFromString("nfpmProgressWindow")
+	if err != nil {
+		return err
+	}
+	titlePtr, err := syscall.UTF16PtrFromString(title)
+	if err != nil {
+		return err
+	}
+	var hwnd, checkbox, button uintptr
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-done:
+			waited = true
+			return fmt.Errorf("interactive uninstaller exited before opening UI: %v", waitErr)
+		default:
+		}
+		hwnd, _, _ = findWindow.Call(uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titlePtr)))
+		if hwnd != 0 {
+			checkbox, _, _ = getDlgItem.Call(hwnd, 103)
+			button, _, _ = getDlgItem.Call(hwnd, 101)
+			if checkbox != 0 && button != 0 {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if hwnd == 0 || checkbox == 0 || button == 0 {
+		return errors.New("interactive uninstaller window did not open")
+	}
+	const (
+		bmGetCheck     = 0x00F0
+		bmClick        = 0x00F5
+		bstChecked     = 1
+		messageTimeout = 5 * time.Second
+	)
+	checked, err := sendMessageTimeout(checkbox, bmGetCheck, messageTimeout)
+	if err != nil {
+		return err
+	}
+	if checked != bstChecked {
+		return fmt.Errorf("/remove-config must precheck the checkbox, got %d", checked)
+	}
+	if clearCheckbox {
+		if _, err := sendMessageTimeout(checkbox, bmClick, messageTimeout); err != nil {
+			return err
+		}
+		checked, err = sendMessageTimeout(checkbox, bmGetCheck, messageTimeout)
+		if err != nil {
+			return err
+		}
+		if checked != 0 {
+			return fmt.Errorf("checkbox click did not clear the selection, got %d", checked)
+		}
+	}
+	if _, err := sendMessageTimeout(button, bmClick, messageTimeout); err != nil {
+		return err
+	}
+	timer := time.NewTimer(exitTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		waited = true
+		if waitErr != nil {
+			return fmt.Errorf("interactive uninstaller exited with error: %w", waitErr)
+		}
+		return nil
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-done
+		waited = true
+		return fmt.Errorf("interactive uninstaller did not exit within %s", exitTimeout)
+	}
+}
+
 func TestWindowsInstallerPerUserLifecycle(t *testing.T) {
 	localAppData := t.TempDir()
 	root := filepath.Join(localAppData, "Programs", "TestApp")
@@ -1109,6 +1224,35 @@ func TestWindowsInstallerReplacesNestedOwnedDirectory(t *testing.T) {
 	assert.NotContains(t, state, "data/sub")
 }
 
+func TestWindowsInstallerUpgradePreservesRequiredDirectoryOnCaseChange(t *testing.T) {
+	localAppData := t.TempDir()
+	root := filepath.Join(localAppData, "Programs", "TestAppCaseDir")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	cleanupInstall(t, root, env)
+	v1 := buildTestInstallerWith(t, "TestAppCaseDir", true, "TestAppCaseDir", map[string]string{"app.txt": "v1"}, "",
+		func(info *nfpm.Info) {
+			info.Contents = append(info.Contents, &files.Content{Type: files.TypeDir, Destination: "/Cache"})
+		})
+	require.Zero(t, runInstaller(t, v1, t.TempDir(), env, "/quiet"))
+	info, err := os.Stat(filepath.Join(root, "Cache"))
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+
+	v2 := buildTestInstallerWith(t, "TestAppCaseDir", true, "TestAppCaseDir", map[string]string{"app.txt": "v2"}, "",
+		func(info *nfpm.Info) {
+			info.Contents = append(info.Contents, &files.Content{Type: files.TypeDir, Destination: "/cache"})
+		})
+	require.Zero(t, runInstaller(t, v2, t.TempDir(), env, "/quiet"))
+	info, err = os.Stat(filepath.Join(root, "cache"))
+	require.NoError(t, err, "required directory must survive a case-only upgrade")
+	assert.True(t, info.IsDir())
+
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	require.Zero(t, runInstaller(t, uninstaller, t.TempDir(), env, "/uninstall", "/quiet"))
+	_, err = os.Stat(filepath.Join(root, "Cache"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "required directory must be removed on uninstall")
+}
+
 func TestWindowsInstallerUninstallPreservesPreexistingDirectory(t *testing.T) {
 	localAppData := t.TempDir()
 	root := filepath.Join(localAppData, "Programs", "TestAppPreexistingDir")
@@ -1163,70 +1307,53 @@ func TestWindowsInstallerInteractiveUninstallHonorsClearedConfigCheckbox(t *test
 	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
 
 	uninstaller := filepath.Join(root, exeformat.UninstallerName)
-	cmd := exec.Command(uninstaller, "/uninstall", "/remove-config")
-	cmd.Dir = t.TempDir()
-	cmd.Env = withEnv(env)
-	require.NoError(t, cmd.Start())
+	require.NoError(t, runInteractiveUninstaller(uninstaller, t.TempDir(), env, "Test App Config Uninstall", true, 10*time.Second),
+		"interactive uninstall must succeed")
 
-	user32 := syscall.NewLazyDLL("user32.dll")
-	findWindow := user32.NewProc("FindWindowW")
-	getDlgItem := user32.NewProc("GetDlgItem")
-	sendMessage := user32.NewProc("SendMessageW")
-	className, err := syscall.UTF16PtrFromString("nfpmProgressWindow")
-	require.NoError(t, err)
-	title, err := syscall.UTF16PtrFromString("Test App Config Uninstall")
-	require.NoError(t, err)
-	var hwnd, checkbox, button uintptr
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		hwnd, _, _ = findWindow.Call(uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)))
-		if hwnd != 0 {
-			checkbox, _, _ = getDlgItem.Call(hwnd, 103)
-			button, _, _ = getDlgItem.Call(hwnd, 101)
-			if checkbox != 0 && button != 0 {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if hwnd == 0 || checkbox == 0 || button == 0 {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatal("uninstaller window did not open")
-	}
-	const (
-		bmGetCheck = 0x00F0
-		bmClick    = 0x00F5
-		bstChecked = 1
-	)
-	checked, _, _ := sendMessage.Call(checkbox, bmGetCheck, 0, 0)
-	if checked != bstChecked {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatalf("/remove-config must precheck the checkbox, got %d", checked)
-	}
-	// Clear the prechecked checkbox, then confirm the uninstall.
-	sendMessage.Call(checkbox, bmClick, 0, 0)
-	checked, _, _ = sendMessage.Call(checkbox, bmGetCheck, 0, 0)
-	if checked != 0 {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatalf("checkbox click did not clear the selection, got %d", checked)
-	}
-	sendMessage.Call(button, bmClick, 0, 0)
-	require.NoError(t, cmd.Wait(), "interactive uninstall must succeed")
-
-	deadline = time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	_, err = os.Stat(root)
+	_, err := os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	assert.Equal(t, "settings", readFileString(t, configFile),
 		"clearing the prechecked checkbox must keep configuration data")
+}
+
+func TestWindowsInstallerInteractiveUninstallFailureIsBounded(t *testing.T) {
+	localAppData := t.TempDir()
+	const name = "TestAppInteractiveFail"
+	root := filepath.Join(localAppData, "Programs", name)
+	configDir := filepath.Join(localAppData, name+"Cfg")
+	env := map[string]string{"LOCALAPPDATA": localAppData}
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\` + name
+	t.Cleanup(func() {
+		_ = os.RemoveAll(root)
+		_ = os.RemoveAll(configDir)
+		_ = exec.Command("reg.exe", "delete", regKey, "/f").Run()
+	})
+	installer := buildTestInstallerWith(t, name, true, name, map[string]string{"app.txt": "app"}, "",
+		func(info *nfpm.Info) {
+			info.EXE.DisplayName = "Test App Fail"
+			info.EXE.ConfigPath = `%LOCALAPPDATA%\` + name + `Cfg`
+			script := filepath.Join(t.TempDir(), "fail.cmd")
+			require.NoError(t, os.WriteFile(script, []byte("@echo off\r\nexit /b 1\r\n"), 0o600))
+			info.Scripts.PreRemove = script
+		})
+	require.Zero(t, runInstaller(t, installer, t.TempDir(), env, "/quiet"))
+
+	uninstaller := filepath.Join(root, exeformat.UninstallerName)
+	const exitDeadline = time.Second
+	start := time.Now()
+	err := runInteractiveUninstaller(uninstaller, t.TempDir(), env, "Test App Fail Uninstall", true, exitDeadline)
+	elapsed := time.Since(start)
+	require.Error(t, err, "failing interactive uninstall must be reported")
+	assert.Less(t, elapsed, exitDeadline+5*time.Second, "failure must be reported within the exit deadline")
+	assert.Equal(t, "app", readFileString(t, filepath.Join(root, "app.txt")),
+		"failing uninstall hook must not remove installed files")
 }
 
 func TestWindowsInstallerRejectsDirectoryReplacementWithUnownedChild(t *testing.T) {

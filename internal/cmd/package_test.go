@@ -2,6 +2,7 @@ package cmd_test
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -11,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anchore/ar"
 	goversion "github.com/caarlos0/go-version"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
 	"github.com/goreleaser/nfpm/v2/internal/cmd"
+	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 	"github.com/sassoftware/go-rpmutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,35 +153,18 @@ func TestCLIDebHandlesLiteralGlobFilename(t *testing.T) {
 	assert.True(t, bytes.HasPrefix(data, []byte("!<arch>\n")))
 }
 
-func debDataEntries(t *testing.T, deb []byte) []string {
+func exePayloadEntries(t *testing.T, data []byte) []string {
 	t.Helper()
-	tr, err := ar.NewReader(bytes.NewReader(deb))
+	offset, size, err := exeformat.LocatePayload(bytes.NewReader(data), int64(len(data)))
 	require.NoError(t, err)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			require.Fail(t, "data.tar.gz not found in deb")
-		}
-		require.NoError(t, err)
-		if strings.TrimSuffix(hdr.Name, "/") != "data.tar.gz" {
-			continue
-		}
-		compressed, err := io.ReadAll(tr)
-		require.NoError(t, err)
-		gz, err := gzip.NewReader(bytes.NewReader(compressed))
-		require.NoError(t, err)
-		tarReader := tar.NewReader(gz)
-		var names []string
-		for {
-			hdr, err := tarReader.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			require.NoError(t, err)
-			names = append(names, hdr.Name)
-		}
-		return names
+	payload := data[offset : offset+size]
+	zr, err := zip.NewReader(bytes.NewReader(payload), size)
+	require.NoError(t, err)
+	names := make([]string, 0, len(zr.File))
+	for _, zf := range zr.File {
+		names = append(names, zf.Name)
 	}
+	return names
 }
 
 func TestCLIStagingFileOutsideTree(t *testing.T) {
@@ -219,6 +203,8 @@ func TestCLIStagingFileOutsideTree(t *testing.T) {
 				tmpDir = alias
 			}
 			t.Setenv("TMPDIR", tmpDir)
+			t.Setenv("TMP", tmpDir)
+			t.Setenv("TEMP", tmpDir)
 			outDir := filepath.Join(root, "out")
 			require.NoError(t, os.Mkdir(outDir, 0o755))
 			configFile := writeEXEConfig(t, nfpm.Config{Info: nfpm.Info{
@@ -230,19 +216,20 @@ func TestCLIStagingFileOutsideTree(t *testing.T) {
 						Destination: "/opt/stagetest",
 						Type:        files.TypeTree,
 					}},
+					EXE: nfpm.EXE{InstallDir: "stagetest"},
 				},
 			}})
-			out := filepath.Join(outDir, "stagetest.deb")
-			require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "deb", "--target", out))
+			out := filepath.Join(outDir, "stagetest.exe")
+			require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "exe", "--target", out))
 			data, err := os.ReadFile(out)
 			require.NoError(t, err)
-			entries := debDataEntries(t, data)
+			entries := exePayloadEntries(t, data)
 			for _, name := range entries {
 				assert.NotContains(t, name, "nfpm-package")
 			}
 			hasFile := false
 			for _, name := range entries {
-				if strings.HasSuffix(name, "keep/file.txt") {
+				if name == "opt/stagetest/keep/file.txt" {
 					hasFile = true
 				}
 			}

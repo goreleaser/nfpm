@@ -909,7 +909,7 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 
 	obsoleteDirs := map[string]bool{}
 	for _, dir := range oldState.Dirs {
-		if !newDirs[dir] {
+		if !newDirsLower[strings.ToLower(dir)] {
 			obsoleteDirs[dir] = true
 		}
 	}

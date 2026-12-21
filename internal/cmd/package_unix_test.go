@@ -59,6 +59,12 @@ func TestCLISymlinkTargetPreservesLink(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "lexically collapsed sibling must not be created")
 }
 
+func warmEXEStub(t *testing.T, configFile string) {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "warm.exe")
+	require.Zero(t, runCLITest(t, "pkg", "--config", configFile, "--packager", "exe", "--target", target))
+}
+
 func TestCLIOutputModeMatchesUmask(t *testing.T) {
 	oldUmask := syscall.Umask(0o022)
 	defer syscall.Umask(oldUmask)
@@ -200,6 +206,7 @@ func TestCLIEXEOutputModePreservedOnOverwriteWithWriteOnlyStaging(t *testing.T) 
 			EXE:      nfpm.EXE{InstallDir: "modetest"},
 		},
 	}})
+	warmEXEStub(t, configFile)
 	outDir := t.TempDir()
 	t.Setenv("TMPDIR", outDir)
 	out := filepath.Join(outDir, "modetest.exe")
@@ -255,6 +262,7 @@ func TestCLIEXEOutputModePreservedOnCrossVolumeOverwrite(t *testing.T) {
 					EXE:      nfpm.EXE{InstallDir: "modetest"},
 				},
 			}})
+			warmEXEStub(t, configFile)
 			out := filepath.Join(dir, "modetest.exe")
 			require.NoError(t, os.WriteFile(out, []byte("old"), 0o600))
 			require.NoError(t, os.Chmod(out, tc.mode))
