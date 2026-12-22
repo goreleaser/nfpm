@@ -25,6 +25,12 @@ const (
 	elevatedInitiatingProfileFlag = "--nfpm-initiating-profile"
 )
 
+// exitCleanupPending is returned when the installed uninstaller hands the
+// remaining cleanup to a detached helper. The removal has not completed yet,
+// so callers must treat this as a distinct pending result: neither success
+// nor a plain failure.
+const exitCleanupPending = 2
+
 func main() {
 	quiet := false
 	elevatedFlagSeen := false
@@ -211,7 +217,14 @@ func runPrepared(
 		if prog != nil {
 			removeConfig = prog.removeConfigRequested()
 		}
-		if err := uninstall(manifest, prepared, prog, removeConfig); err != nil {
+		err := uninstall(manifest, prepared, prog, removeConfig)
+		if errors.Is(err, errCleanupPending) {
+			if quiet {
+				fmt.Fprintf(os.Stderr, "nfpm installer: uninstall cleanup continues in a detached helper; exit code %d means pending, not success\n", exitCleanupPending)
+			}
+			return exitCleanupPending, nil
+		}
+		if err != nil {
 			return 1, err
 		}
 		return 0, nil

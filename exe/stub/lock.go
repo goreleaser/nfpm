@@ -11,12 +11,20 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 )
 
 var errInstallLockBusy = errors.New("another installation or uninstall is in progress")
+
+const (
+	crossScopeLockTimeout = 10 * time.Second
+	// Authenticated Users may wait for and release the short-lived cross-scope
+	// mutex, but receive no full-control rights on it.
+	crossScopeMutexAccess = 0x00100000 | 0x00000001 // SYNCHRONIZE | MUTEX_MODIFY_STATE
+)
 
 type installLock struct {
 	handle       uintptr
@@ -28,14 +36,49 @@ func installLockName(root string) string {
 	return `Global\nfpm-exe-lock-` + hex.EncodeToString(sum[:16])
 }
 
-func registrationLockName(manifest *exeformat.Manifest) string {
+// currentUserSID is a variable so tests can simulate other accounts' lock
+// identities; the mutex DACL always uses the real account SID.
+// nolint: gochecknoglobals
+var currentUserSID = currentUserSIDString
+
+func registrationLockName(manifest *exeformat.Manifest) (string, error) {
+	if !manifest.PerUser {
+		return registrationLockNameForSID(manifest, ""), nil
+	}
+	sid, err := currentUserSID()
+	if err != nil {
+		return "", fmt.Errorf("resolving account SID for registration lock: %w", err)
+	}
+	return registrationLockNameForSID(manifest, sid), nil
+}
+
+func registrationLockNameForSID(manifest *exeformat.Manifest, sid string) string {
 	// The uninstall key is shared across install roots for the same package
-	// name, and across registry scopes. Lock the normalized registration
-	// identity so concurrent first installs cannot overwrite each other's
-	// registration record.
+	// name. HKCU keys are per account, so scope those locks to the user SID:
+	// two standard users installing the same package into separate profiles
+	// must never contend on a single mutex whose DACL excludes the second
+	// user. HKLM keys are machine-wide and only written elevated, so they
+	// keep one cross-session lock per package. Cross-scope conflicts are
+	// still rejected by the registry check in install and uninstall.
 	key := strings.ToLower(uninstallSubkey(manifest.Name))
+	if manifest.PerUser {
+		key += "\x00user\x00" + strings.ToLower(sid)
+	} else {
+		key += "\x00machine"
+	}
 	sum := sha256.Sum256([]byte(key))
 	return `Global\nfpm-exe-reg-` + hex.EncodeToString(sum[:16])
+}
+
+// crossScopeRegistrationLockName returns one package-wide lock for the brief
+// registry check/mutation critical section. Unlike registrationLockNameForSID,
+// this lock is deliberately shared by HKCU and HKLM and by all user SIDs:
+// opposite-scope operations must not both pass their early registry checks and
+// then commit independently. File staging and hooks remain outside this lock.
+func crossScopeRegistrationLockName(manifest *exeformat.Manifest) string {
+	key := strings.ToLower(uninstallSubkey(manifest.Name)) + "\x00cross-scope"
+	sum := sha256.Sum256([]byte(key))
+	return `Global\nfpm-exe-reg-cross-` + hex.EncodeToString(sum[:16])
 }
 
 func acquireInstallLock(root string) (*installLock, error) {
@@ -43,10 +86,33 @@ func acquireInstallLock(root string) (*installLock, error) {
 }
 
 func acquireRegistrationLock(manifest *exeformat.Manifest) (*installLock, error) {
-	return acquireNamedLock(registrationLockName(manifest), manifest.Name)
+	name, err := registrationLockName(manifest)
+	if err != nil {
+		return nil, err
+	}
+	return acquireNamedLock(name, manifest.Name)
+}
+
+func acquireCrossScopeLock(manifest *exeformat.Manifest) (*installLock, error) {
+	return acquireNamedLockWithOptions(
+		crossScopeRegistrationLockName(manifest), manifest.Name, crossScopeLockTimeout, true,
+	)
+}
+
+func withCrossScopeLock(manifest *exeformat.Manifest, fn func() error) error {
+	lock, err := acquireCrossScopeLock(manifest)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
+	return fn()
 }
 
 func acquireNamedLock(name, subject string) (*installLock, error) {
+	return acquireNamedLockWithOptions(name, subject, 0, false)
+}
+
+func acquireNamedLockWithOptions(name, subject string, waitTimeout time.Duration, crossScope bool) (*installLock, error) {
 	// Mutex ownership is per OS thread. Pin the goroutine so ReleaseMutex is
 	// called by the same thread that waited on the mutex, even if the caller
 	// blocks on hooks or other work while holding the lock.
@@ -59,28 +125,62 @@ func acquireNamedLock(name, subject string) (*installLock, error) {
 		unlockThread()
 		return nil, err
 	}
-	attrs, cleanupAttrs, err := mutexSecurityAttributes()
-	if err != nil {
-		unlockThread()
-		return nil, fmt.Errorf("preparing install lock for %q: %w", subject, err)
-	}
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
-	createMutex := kernel32.NewProc("CreateMutexW")
-	handle, _, callErr := createMutex.Call(
-		uintptr(unsafe.Pointer(attrs)),
-		0,
-		uintptr(unsafe.Pointer(namePtr)),
-	)
-	if cleanupAttrs != nil {
-		cleanupAttrs()
+	closeHandle := kernel32.NewProc("CloseHandle")
+	var handle uintptr
+	var callErr error
+	if crossScope {
+		// CreateMutexW requests MUTEX_ALL_ACCESS when the object already
+		// exists. Open first with only the rights needed to wait and release,
+		// so another authenticated user can coordinate without receiving
+		// full control of the mutex.
+		handle, callErr = openMutexWithAccess(kernel32, namePtr, crossScopeMutexAccess)
+		if handle == 0 && !errors.Is(callErr, syscall.ERROR_FILE_NOT_FOUND) {
+			unlockThread()
+			return nil, fmt.Errorf("opening cross-scope install lock for %q: %v", subject, callErr)
+		}
+	}
+	if handle == 0 {
+		var attrs *syscall.SecurityAttributes
+		var cleanupAttrs func()
+		if crossScope {
+			attrs, cleanupAttrs, err = crossScopeMutexSecurityAttributes()
+		} else {
+			attrs, cleanupAttrs, err = mutexSecurityAttributes()
+		}
+		if err != nil {
+			unlockThread()
+			return nil, fmt.Errorf("preparing install lock for %q: %w", subject, err)
+		}
+		createMutex := kernel32.NewProc("CreateMutexW")
+		handle, _, callErr = createMutex.Call(
+			uintptr(unsafe.Pointer(attrs)),
+			0,
+			uintptr(unsafe.Pointer(namePtr)),
+		)
+		if cleanupAttrs != nil {
+			cleanupAttrs()
+		}
+		createErr := callErr
+		if crossScope && handle != 0 && errors.Is(callErr, syscall.ERROR_ALREADY_EXISTS) {
+			// Another creator won the race. Reopen with the minimal access
+			// mask rather than retaining the all-access creation handle.
+			_, _, _ = closeHandle.Call(handle)
+			handle = 0
+		}
+		if crossScope && handle == 0 && (errors.Is(callErr, syscall.ERROR_ALREADY_EXISTS) || errors.Is(callErr, syscall.ERROR_ACCESS_DENIED)) {
+			handle, callErr = openMutexWithAccess(kernel32, namePtr, crossScopeMutexAccess)
+			if handle == 0 {
+				callErr = errors.Join(createErr, callErr)
+			}
+		}
 	}
 	if handle == 0 {
 		unlockThread()
 		return nil, fmt.Errorf("creating install lock for %q: %v", subject, callErr)
 	}
-	closeHandle := kernel32.NewProc("CloseHandle")
 	waitForSingleObject := kernel32.NewProc("WaitForSingleObject")
-	result, _, callErr := waitForSingleObject.Call(handle, 0)
+	result, _, callErr := waitForSingleObject.Call(handle, uintptr(waitTimeout.Milliseconds()))
 	switch uint32(result) {
 	case 0, 0x80: // WAIT_OBJECT_0 or WAIT_ABANDONED
 		return &installLock{handle: handle, threadLocked: true}, nil
@@ -93,6 +193,13 @@ func acquireNamedLock(name, subject string) (*installLock, error) {
 		unlockThread()
 		return nil, fmt.Errorf("waiting for install lock for %q: %v (result %#x)", subject, callErr, result)
 	}
+}
+
+func openMutexWithAccess(kernel32 *syscall.LazyDLL, namePtr *uint16, access int) (uintptr, error) {
+	handle, _, callErr := kernel32.NewProc("OpenMutexW").Call(
+		uintptr(access), 0, uintptr(unsafe.Pointer(namePtr)),
+	)
+	return handle, callErr
 }
 
 func (l *installLock) release() {
@@ -121,7 +228,26 @@ func mutexSecurityAttributes() (*syscall.SecurityAttributes, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	sddl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", sid)
+	return securityAttributesForSDDL(fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", sid))
+}
+
+// crossScopeMutexSecurityAttributes allows every authenticated user to wait
+// for and release the brief commit mutex, while retaining full control for
+// SYSTEM, Administrators, and the creator. The shared open path requests only
+// crossScopeMutexAccess, so the AU ACE never grants full control.
+func crossScopeMutexSecurityAttributes() (*syscall.SecurityAttributes, func(), error) {
+	sid, err := currentUserSIDString()
+	if err != nil {
+		return nil, nil, err
+	}
+	return securityAttributesForSDDL(crossScopeMutexSDDL(sid))
+}
+
+func crossScopeMutexSDDL(sid string) string {
+	return fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)(A;;0x%08x;;;AU)", sid, crossScopeMutexAccess)
+}
+
+func securityAttributesForSDDL(sddl string) (*syscall.SecurityAttributes, func(), error) {
 	sddlPtr, err := syscall.UTF16PtrFromString(sddl)
 	if err != nil {
 		return nil, nil, err
@@ -151,74 +277,21 @@ func mutexSecurityAttributes() (*syscall.SecurityAttributes, func(), error) {
 }
 
 func currentUserSIDString() (string, error) {
-	advapi32 := syscall.NewLazyDLL("advapi32.dll")
-	openToken := advapi32.NewProc("OpenProcessToken")
-	getTokenInfo := advapi32.NewProc("GetTokenInformation")
-	convertSID := advapi32.NewProc("ConvertSidToStringSidW")
-	const (
-		tokenQuery = 0x0008
-		tokenUser  = 1
-	)
-	processHandle, err := syscall.GetCurrentProcess()
+	// Use the typed token APIs: they keep the token buffer alive across the
+	// SID conversion, unlike a raw uintptr into a Go byte slice that the GC
+	// could reclaim while ConvertSidToStringSidW still reads it.
+	token, err := syscall.OpenCurrentProcessToken()
 	if err != nil {
-		return "", fmt.Errorf("opening current process: %w", err)
+		return "", fmt.Errorf("opening current process token: %w", err)
 	}
-	var token uintptr
-	result, _, callErr := openToken.Call(
-		uintptr(processHandle),
-		tokenQuery,
-		uintptr(unsafe.Pointer(&token)),
-	)
-	if result == 0 {
-		return "", fmt.Errorf("opening process token: %v", callErr)
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return "", fmt.Errorf("querying token user: %w", err)
 	}
-	kernel32 := syscall.NewLazyDLL("kernel32.dll")
-	closeHandle := kernel32.NewProc("CloseHandle")
-	defer func() { _, _, _ = closeHandle.Call(token) }()
-
-	var size uint32
-	result, _, callErr = getTokenInfo.Call(
-		token,
-		tokenUser,
-		0,
-		0,
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if result == 0 && size == 0 {
-		return "", fmt.Errorf("querying token user: %v", callErr)
+	sid, err := user.User.Sid.String()
+	if err != nil {
+		return "", fmt.Errorf("converting user SID to string: %w", err)
 	}
-	if size == 0 {
-		return "", errors.New("querying token user: empty token information")
-	}
-	buf := make([]byte, size)
-	result, _, callErr = getTokenInfo.Call(
-		token,
-		tokenUser,
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(size),
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if result == 0 {
-		return "", fmt.Errorf("reading token user: %v", callErr)
-	}
-	// TOKEN_USER begins with SID_AND_ATTRIBUTES, whose first field is the PSID.
-	sid := *(*uintptr)(unsafe.Pointer(&buf[0]))
-	var sidStringPtr *uint16
-	result, _, callErr = convertSID.Call(sid, uintptr(unsafe.Pointer(&sidStringPtr)))
-	if result == 0 {
-		return "", fmt.Errorf("converting user SID to string: %v", callErr)
-	}
-	defer func() {
-		localFree := kernel32.NewProc("LocalFree")
-		_, _, _ = localFree.Call(uintptr(unsafe.Pointer(sidStringPtr)))
-	}()
-	var chars []uint16
-	for i := 0; i < 256; i++ {
-		c := *(*uint16)(unsafe.Add(unsafe.Pointer(sidStringPtr), uintptr(i)*2))
-		if c == 0 {
-			break
-		}
-		chars = append(chars, c)
-	}
-	return syscall.UTF16ToString(chars), nil
+	return sid, nil
 }

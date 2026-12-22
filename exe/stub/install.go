@@ -512,16 +512,7 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	}
 	for _, inst := range existing {
 		if inst.perUser != m.PerUser {
-			scope := "per-machine"
-			otherScope := "per-user"
-			if inst.perUser {
-				scope, otherScope = "per-user", "per-machine"
-			}
-			loc := inst.location
-			if loc == "" {
-				loc = "unknown location"
-			}
-			return fmt.Errorf("package %q is already installed (%s) in %q; uninstall the %s copy before installing %s to %q", m.Name, scope, loc, otherScope, scope, root)
+			return crossScopeRegistrationError(m, inst, root, false)
 		}
 		if inst.location != "" && !samePath(inst.location, root) {
 			return fmt.Errorf("package %q is already installed in %q; uninstall it before installing to %q", m.Name, inst.location, root)
@@ -732,18 +723,34 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 		}
 		return rollbackError(cause, errors.Join(rollbackErrs...))
 	}
+	// Keep registry restoration in the same cross-scope critical section as
+	// registry commits. Before regTouched is set there is no registry restore
+	// to serialize, so early hook/cancellation failures can roll back directly.
+	// If lock acquisition itself fails, still attempt the rollback and report
+	// both errors rather than leaving installed files unrestored.
+	rollbackLocked := func(cause error) error {
+		if !regTouched {
+			return rollback(cause)
+		}
+		lock, err := acquireCrossScopeLock(m)
+		if err != nil {
+			return errors.Join(fmt.Errorf("acquiring cross-scope registration lock for rollback: %w", err), rollback(cause))
+		}
+		defer lock.release()
+		return rollback(cause)
+	}
 
 	if m.PreInstall != nil {
 		step("Running pre-install script")
 		if err := runScript(p.pre, m.PreInstall.Ext, root, prog); err != nil {
 			if errors.Is(err, errCancelled) {
-				return rollback(err)
+				return rollbackLocked(err)
 			}
-			return rollback(fmt.Errorf("preinstall script: %w", err))
+			return rollbackLocked(fmt.Errorf("preinstall script: %w", err))
 		}
 	}
 	if err := checkCancel(prog); err != nil {
-		return rollback(err)
+		return rollbackLocked(err)
 	}
 
 	applyChanges := func() error {
@@ -870,35 +877,40 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 			return err
 		}
 		step("Registering uninstall entry")
-		snap, err := snapshotUninstall(m)
-		if err != nil {
-			return err
-		}
-		regSnap = snap
-		regTouched = true
-		if err := applyUninstallEntry(m, root, uninstallerDst); err != nil {
-			return err
-		}
-		return nil
+		// The early check above happens before staging and hooks. Recheck the
+		// opposite scope under the package-wide commit lock immediately before
+		// writing, since HKCU and HKLM now have different registration locks.
+		return withCrossScopeLock(m, func() error {
+			if err := checkCrossScopeRegistration(m, root, false); err != nil {
+				return err
+			}
+			snap, err := snapshotUninstall(m)
+			if err != nil {
+				return err
+			}
+			regSnap = snap
+			regTouched = true
+			return applyUninstallEntry(m, root, uninstallerDst)
+		})
 	}
 	step("Updating installed files")
 	if err := applyChanges(); err != nil {
-		return rollback(err)
+		return rollbackLocked(err)
 	}
 	if m.PostInstall != nil {
 		if err := checkCancel(prog); err != nil {
-			return rollback(err)
+			return rollbackLocked(err)
 		}
 		step("Running post-install script")
 		if err := runScript(p.post, m.PostInstall.Ext, root, prog); err != nil {
 			if errors.Is(err, errCancelled) {
-				return rollback(err)
+				return rollbackLocked(err)
 			}
-			return rollback(fmt.Errorf("postinstall script: %w", err))
+			return rollbackLocked(fmt.Errorf("postinstall script: %w", err))
 		}
 	}
 	if err := checkCancel(prog); err != nil {
-		return rollback(err)
+		return rollbackLocked(err)
 	}
 	step("Finalizing installation")
 
@@ -936,10 +948,10 @@ func install(m *exeformat.Manifest, p *preparedPayload, prog *progressUI) error 
 	sort.Strings(stateShortcuts)
 	manifestHash, err := uninstallFingerprint(m, p)
 	if err != nil {
-		return rollback(err)
+		return rollbackLocked(err)
 	}
 	if err := writeState(statePath, installState{Name: m.Name, ManifestHash: manifestHash, Files: stateFiles, Dirs: stateDirs, Shortcuts: stateShortcuts}); err != nil {
-		return rollback(fmt.Errorf("writing install state: %w", err))
+		return rollbackLocked(fmt.Errorf("writing install state: %w", err))
 	}
 
 	obsoleteDirs := map[string]bool{}

@@ -195,6 +195,42 @@ func registeredInstallLocations(manifest *exeformat.Manifest) ([]registeredInsta
 	return found, nil
 }
 
+// crossScopeRegistrationError describes an installation in the opposite
+// registry scope. It is shared by the early validation and the final recheck
+// performed while holding the package-wide commit lock.
+func crossScopeRegistrationError(manifest *exeformat.Manifest, inst registeredInstallation, root string, uninstall bool) error {
+	scope := "per-machine"
+	otherScope := "per-user"
+	if inst.perUser {
+		scope, otherScope = "per-user", "per-machine"
+	}
+	loc := inst.location
+	if loc == "" {
+		loc = "unknown location"
+	}
+	if uninstall {
+		return fmt.Errorf("package %q is installed (%s) in %q; cannot uninstall it as a %s installation", manifest.Name, scope, loc, otherScope)
+	}
+	return fmt.Errorf("package %q is already installed (%s) in %q; uninstall the %s copy before installing %s to %q", manifest.Name, scope, loc, otherScope, scope, root)
+}
+
+// checkCrossScopeRegistration is the final line of defense against two
+// opposite-scope operations that both passed their early checks. Callers must
+// hold the package-wide cross-scope lock while calling it and while committing
+// the corresponding registry mutation.
+func checkCrossScopeRegistration(manifest *exeformat.Manifest, root string, uninstall bool) error {
+	existing, err := registeredInstallLocations(manifest)
+	if err != nil {
+		return err
+	}
+	for _, inst := range existing {
+		if inst.perUser != manifest.PerUser {
+			return crossScopeRegistrationError(manifest, inst, root, uninstall)
+		}
+	}
+	return nil
+}
+
 func applyUninstallEntry(manifest *exeformat.Manifest, root, uninstallerPath string) error {
 	subkeyName := uninstallSubkey(manifest.Name)
 	rootKey := uninstallKeyRoot(manifest.PerUser)

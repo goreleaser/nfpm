@@ -180,16 +180,7 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 	registeredAtRoot := false
 	for _, inst := range existing {
 		if inst.perUser != m.PerUser {
-			scope := "per-machine"
-			otherScope := "per-user"
-			if inst.perUser {
-				scope, otherScope = "per-user", "per-machine"
-			}
-			loc := inst.location
-			if loc == "" {
-				loc = "unknown location"
-			}
-			return fmt.Errorf("package %q is installed (%s) in %q; cannot uninstall it as a %s installation", m.Name, scope, loc, otherScope)
+			return crossScopeRegistrationError(m, inst, root, true)
 		}
 		if inst.location != "" && !samePath(inst.location, root) {
 			return fmt.Errorf("package %q is installed in %q, not %q; uninstall it from that location", m.Name, inst.location, root)
@@ -231,11 +222,24 @@ func uninstall(m *exeformat.Manifest, p *preparedPayload, prog *progressUI, remo
 			// The installed uninstaller cannot delete itself. Hand cleanup to
 			// the detached helper and leave the finalization state and
 			// uninstall entry in place until that helper commits the removal.
+			// Report a distinct pending result so unattended callers do not
+			// record the removal as complete before the helper finishes.
 			step("Finishing uninstall")
 			if err := prepareSelfCleanup(exePath, root, statePath); err != nil {
 				return fmt.Errorf("starting uninstall cleanup: %w", err)
 			}
-			return nil
+			return errCleanupPending
+		}
+		// The early registry check happened before remove hooks and file
+		// deletion. Serialize the final opposite-scope recheck and every
+		// registry deletion/restoration with installs and detached cleanup.
+		crossLock, err := acquireCrossScopeLock(m)
+		if err != nil {
+			return err
+		}
+		defer crossLock.release()
+		if err := checkCrossScopeRegistration(m, root, true); err != nil {
+			return err
 		}
 		snap, err := snapshotUninstall(m)
 		if err != nil {

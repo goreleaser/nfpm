@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/goreleaser/nfpm/v2/internal/exeformat"
 )
@@ -19,17 +22,176 @@ func TestInstallLockNamesAreGlobalAndRegistrationScoped(t *testing.T) {
 	if !strings.HasPrefix(rootName, `Global\`) {
 		t.Fatalf("install lock must use the cross-session Global namespace, got %q", rootName)
 	}
-	first := &exeformat.Manifest{Name: "TestApp", PerUser: true}
-	second := &exeformat.Manifest{Name: "TestApp", PerUser: false}
-	if registrationLockName(first) != registrationLockName(second) {
-		t.Fatal("registration lock must serialize both registry scopes for the same package name")
+	perUser := &exeformat.Manifest{Name: "TestApp", PerUser: true}
+	perMachine := &exeformat.Manifest{Name: "TestApp", PerUser: false}
+	other := &exeformat.Manifest{Name: "OtherApp", PerUser: true}
+
+	userA := registrationLockNameForSID(perUser, "S-1-5-21-1111")
+	userB := registrationLockNameForSID(perUser, "S-1-5-21-2222")
+	if userA == userB {
+		t.Fatal("per-user registration locks must be scoped to the account SID so different users never share one mutex")
 	}
-	other := &exeformat.Manifest{Name: "OtherApp"}
-	if registrationLockName(first) == registrationLockName(other) {
+	if userA != registrationLockNameForSID(perUser, "S-1-5-21-1111") {
+		t.Fatal("the same account must get a stable per-user lock name across sessions")
+	}
+	machineA := registrationLockNameForSID(perMachine, "S-1-5-21-1111")
+	machineB := registrationLockNameForSID(perMachine, "S-1-5-21-2222")
+	if machineA != machineB {
+		t.Fatal("per-machine registration lock must stay machine-wide across accounts and sessions")
+	}
+	if userA == machineA {
+		t.Fatal("per-user and per-machine registry identities are independent and must not share a lock")
+	}
+	if userA == registrationLockNameForSID(other, "S-1-5-21-1111") {
 		t.Fatal("different package names must use different registration locks")
 	}
-	if !strings.HasPrefix(registrationLockName(first), `Global\`) {
-		t.Fatal("registration lock must use the cross-session Global namespace")
+	crossUser := crossScopeRegistrationLockName(perUser)
+	crossMachine := crossScopeRegistrationLockName(perMachine)
+	if crossUser != crossMachine {
+		t.Fatal("opposite registry scopes must share the package-wide commit lock")
+	}
+	if crossUser == userA || crossUser == machineA {
+		t.Fatal("the cross-scope commit lock must be distinct from the scope-specific registration locks")
+	}
+	if crossUser == crossScopeRegistrationLockName(other) {
+		t.Fatal("different package names must use different cross-scope commit locks")
+	}
+	for _, name := range []string{userA, userB, machineA, crossUser} {
+		if !strings.HasPrefix(name, `Global\`) {
+			t.Fatalf("registration lock must use the cross-session Global namespace, got %q", name)
+		}
+	}
+
+	// The error-returning wrapper resolves the real account SID for per-user
+	// manifests and needs none for per-machine manifests.
+	realSID, err := currentUserSIDString()
+	if err != nil {
+		t.Fatalf("current user SID: %v", err)
+	}
+	got, err := registrationLockName(perUser)
+	if err != nil {
+		t.Fatalf("per-user registration lock name: %v", err)
+	}
+	if want := registrationLockNameForSID(perUser, realSID); got != want {
+		t.Fatalf("per-user registration lock name = %q, want %q for the current account", got, want)
+	}
+	got, err = registrationLockName(perMachine)
+	if err != nil {
+		t.Fatalf("per-machine registration lock name: %v", err)
+	}
+	if want := registrationLockNameForSID(perMachine, ""); got != want {
+		t.Fatalf("per-machine registration lock name = %q, want %q", got, want)
+	}
+}
+
+func TestCrossScopeMutexSecurityDescriptorLimitsAuthenticatedUsers(t *testing.T) {
+	const sid = "S-1-5-21-1111"
+	want := "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")(A;;0x00100001;;;AU)"
+	if got := crossScopeMutexSDDL(sid); got != want {
+		t.Fatalf("cross-scope mutex SDDL = %q, want %q", got, want)
+	}
+}
+
+func TestCrossScopeRegistrationLockSerializesCommit(t *testing.T) {
+	perUser := &exeformat.Manifest{Name: "TestAppCrossScopeCommit", PerUser: true}
+	perMachine := &exeformat.Manifest{Name: "TestAppCrossScopeCommit", PerUser: false}
+	first, err := acquireNamedLockWithOptions(crossScopeRegistrationLockName(perUser), perUser.Name, time.Second, true)
+	if err != nil {
+		t.Fatalf("first cross-scope lock: %v", err)
+	}
+	defer first.release()
+
+	// The opposite scope uses the same package-wide object. A short timeout
+	// keeps this regression test fast while proving that the second commit
+	// cannot enter until the first one releases the mutex.
+	result := make(chan error, 1)
+	go func() {
+		lock, err := acquireNamedLockWithOptions(crossScopeRegistrationLockName(perMachine), perMachine.Name, 100*time.Millisecond, true)
+		if err == nil {
+			lock.release()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, errInstallLockBusy) {
+			t.Fatalf("opposite-scope commit while first lock is held = %v, want busy", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opposite-scope lock acquisition did not finish")
+	}
+
+	first.release()
+	second, err := acquireNamedLockWithOptions(crossScopeRegistrationLockName(perMachine), perMachine.Name, time.Second, true)
+	if err != nil {
+		t.Fatalf("cross-scope lock after release: %v", err)
+	}
+	second.release()
+}
+
+func TestRegistrationLockAllowsSimultaneousPerUserAccounts(t *testing.T) {
+	manifest := &exeformat.Manifest{Name: "TestAppSIDLock", PerUser: true}
+	original := currentUserSID
+	t.Cleanup(func() { currentUserSID = original })
+
+	// The first account holds its per-user registration lock. The main
+	// goroutine stays pinned to its OS thread while holding the lock.
+	currentUserSID = func() (string, error) { return "S-1-5-21-1111", nil }
+	first, err := acquireRegistrationLock(manifest)
+	if err != nil {
+		t.Fatalf("first account lock: %v", err)
+	}
+	defer first.release()
+
+	acquire := func() error {
+		errCh := make(chan error, 1)
+		go func() {
+			// A different goroutine runs on a different OS thread while the
+			// main goroutine holds its thread lock.
+			lock, err := acquireRegistrationLock(manifest)
+			if err == nil {
+				lock.release()
+			}
+			errCh <- err
+		}()
+		return <-errCh
+	}
+
+	// A second account has an independent HKCU identity: it must acquire its
+	// own lock while the first account still holds theirs. Before the locks
+	// were scoped to the SID both accounts reached the same mutex and the
+	// second CreateMutexW failed with access denied or busy.
+	currentUserSID = func() (string, error) { return "S-1-5-21-2222", nil }
+	if err := acquire(); err != nil {
+		t.Fatalf("second account could not acquire its own registration lock while the first held theirs: %v", err)
+	}
+
+	// The same account from another thread must still serialize on the
+	// shared per-user lock.
+	currentUserSID = func() (string, error) { return "S-1-5-21-1111", nil }
+	if err := acquire(); !errors.Is(err, errInstallLockBusy) {
+		t.Fatalf("same account must still serialize across threads, got %v", err)
+	}
+}
+
+func TestCurrentUserSIDStringMatchesAccount(t *testing.T) {
+	got, err := currentUserSIDString()
+	if err != nil {
+		t.Fatalf("currentUserSIDString: %v", err)
+	}
+	// Compare against the account SID reported by an independent process.
+	out, err := exec.Command("whoami", "/user", "/fo", "csv", "/nh").CombinedOutput()
+	if err != nil {
+		t.Fatalf("whoami /user: %v\n%s", err, out)
+	}
+	line := strings.TrimSpace(string(out))
+	parts := strings.Split(line, `","`)
+	if len(parts) != 2 {
+		t.Fatalf("unexpected whoami output %q", line)
+	}
+	want := strings.TrimSuffix(parts[1], `"`)
+	if got != want {
+		t.Fatalf("currentUserSIDString() = %q, want current account SID %q", got, want)
 	}
 }
 
@@ -42,7 +204,6 @@ func TestInstallLockProcessHelper(t *testing.T) {
 	ready := os.Getenv("NFPM_LOCK_READY")
 	release := os.Getenv("NFPM_LOCK_RELEASE")
 	released := os.Getenv("NFPM_LOCK_RELEASED")
-	acquired := os.Getenv("NFPM_LOCK_ACQUIRED")
 	exitFile := os.Getenv("NFPM_LOCK_EXIT")
 	lock, err := acquireInstallLock(root)
 	switch mode {
@@ -58,17 +219,9 @@ func TestInstallLockProcessHelper(t *testing.T) {
 		if err := os.WriteFile(released, []byte("released"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Stay alive after releasing so the parent can prove a second holder
-		// acquires the mutex while this process is still running.
+		// Stay alive after releasing so the parent can prove the mutex was
+		// released while this process is still running.
 		waitForFile(t, exitFile)
-	case "acquire":
-		if err != nil {
-			t.Fatalf("acquiring lock: %v", err)
-		}
-		if err := os.WriteFile(acquired, []byte("acquired"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		lock.release()
 	default:
 		t.Fatalf("unknown helper mode %q", mode)
 	}
@@ -92,18 +245,16 @@ func TestInstallLockReleaseFromSameThreadWhileProcessAlive(t *testing.T) {
 	ready := filepath.Join(dir, "ready")
 	release := filepath.Join(dir, "release")
 	released := filepath.Join(dir, "released")
-	acquired := filepath.Join(dir, "acquired")
 	exitFile := filepath.Join(dir, "exit")
-	helperEnv := []string{
-		"NFPM_LOCK_HELPER=hold",
-		"NFPM_LOCK_ROOT=" + root,
-		"NFPM_LOCK_READY=" + ready,
-		"NFPM_LOCK_RELEASE=" + release,
-		"NFPM_LOCK_RELEASED=" + released,
-		"NFPM_LOCK_EXIT=" + exitFile,
-	}
 	holder := exec.Command(os.Args[0], "-test.run=^TestInstallLockProcessHelper$")
-	holder.Env = append(os.Environ(), helperEnv...)
+	holder.Env = append(os.Environ(),
+		"NFPM_LOCK_HELPER=hold",
+		"NFPM_LOCK_ROOT="+root,
+		"NFPM_LOCK_READY="+ready,
+		"NFPM_LOCK_RELEASE="+release,
+		"NFPM_LOCK_RELEASED="+released,
+		"NFPM_LOCK_EXIT="+exitFile,
+	)
 	if err := holder.Start(); err != nil {
 		t.Fatalf("starting lock holder: %v", err)
 	}
@@ -118,6 +269,37 @@ func TestInstallLockReleaseFromSameThreadWhileProcessAlive(t *testing.T) {
 		}
 	})
 	waitForFile(t, ready)
+
+	// Hold our own handle to the same mutex object across the holder's
+	// release. If ReleaseMutex failed or ran on the wrong thread, the wait
+	// below observes WAIT_TIMEOUT or WAIT_ABANDONED on this very object
+	// instead of a silently recreated mutex.
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	openMutex := kernel32.NewProc("OpenMutexW")
+	waitForSingleObject := kernel32.NewProc("WaitForSingleObject")
+	releaseMutex := kernel32.NewProc("ReleaseMutex")
+	closeHandle := kernel32.NewProc("CloseHandle")
+	namePtr, err := syscall.UTF16PtrFromString(installLockName(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		synchronize      = 0x00100000
+		mutexModifyState = 0x0001
+		waitObject0      = 0x0
+		waitAbandoned    = 0x80
+		waitTimeout      = 0x102
+	)
+	handle, _, callErr := openMutex.Call(synchronize|mutexModifyState, 0, uintptr(unsafe.Pointer(namePtr)))
+	if handle == 0 {
+		t.Fatalf("opening the holder's mutex: %v", callErr)
+	}
+	handleOpen := true
+	defer func() {
+		if handleOpen {
+			_, _, _ = closeHandle.Call(handle)
+		}
+	}()
 
 	// While the first process holds the lock, a second holder must be rejected.
 	second, err := acquireInstallLock(root)
@@ -134,25 +316,28 @@ func TestInstallLockReleaseFromSameThreadWhileProcessAlive(t *testing.T) {
 	}
 	waitForFile(t, released)
 
-	// The first process remains alive after releasing. The mutex must be
-	// acquirable by another process now, which also verifies it was released
-	// instead of being pinned to a thread that no longer owns it.
-	acquirer := exec.Command(os.Args[0], "-test.run=^TestInstallLockProcessHelper$")
-	acquirer.Env = append(os.Environ(),
-		"NFPM_LOCK_HELPER=acquire",
-		"NFPM_LOCK_ROOT="+root,
-		"NFPM_LOCK_ACQUIRED="+acquired,
-	)
-	if out, err := acquirer.CombinedOutput(); err != nil {
-		t.Fatalf("second process could not acquire released lock: %v\n%s", err, out)
+	// The holder released the mutex it owned. Waiting on the handle held
+	// across the release must return WAIT_OBJECT_0 on that same object:
+	// WAIT_ABANDONED would mean the owning thread died without releasing,
+	// and WAIT_TIMEOUT would mean ReleaseMutex never ran on the owning
+	// thread. Wait and release from one pinned thread.
+	runtime.LockOSThread()
+	result, _, waitErr := waitForSingleObject.Call(handle, 5000)
+	if uint32(result) != waitObject0 {
+		runtime.UnlockOSThread()
+		t.Fatalf("wait on the held mutex after release returned %#x (want WAIT_OBJECT_0=%#x, WAIT_ABANDONED=%#x, WAIT_TIMEOUT=%#x): %v",
+			result, waitObject0, waitAbandoned, waitTimeout, waitErr)
 	}
-	waitForFile(t, acquired)
+	_, _, _ = releaseMutex.Call(handle)
+	_, _, _ = closeHandle.Call(handle)
+	handleOpen = false
+	runtime.UnlockOSThread()
 
-	// Confirm the first process is still running at the time of acquisition.
+	// Confirm the first process is still running, then let it exit.
 	select {
 	case err := <-done:
 		stopped = true
-		t.Fatalf("holder process exited before second holder ran: %v", err)
+		t.Fatalf("holder process exited before release completed: %v", err)
 	default:
 	}
 	if err := os.WriteFile(exitFile, []byte("exit"), 0o600); err != nil {
