@@ -673,6 +673,26 @@ func TestContentDirectorySpelling(t *testing.T) {
 	require.Equal(t, componentFor(t, db, "a.exe")["Directory_"], componentFor(t, db, "b.exe")["Directory_"])
 }
 
+// TestInstallDirDefaultSeparator proves a separator in the product name never
+// turns into a nested install folder nobody asked for.
+func TestInstallDirDefaultSeparator(t *testing.T) {
+	for _, product := range []string{"TCP/IP Tool", `TCP\IP Tool`} {
+		t.Run(product, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.ProductName = product
+			err := msi.Default.Package(info, io.Discard)
+			require.ErrorContains(t, err, "msi.product_name")
+			require.ErrorContains(t, err, "set msi.install_dir")
+
+			info = exampleInfo()
+			info.MSI.ProductName = product
+			info.MSI.InstallDir = product
+			row := rowWhere(t, tableRows(t, buildDB(t, info), "Directory"), "Directory", "INSTALLFOLDER")
+			require.Equal(t, "IP Tool", longName(row["DefaultDir"]), "an explicit path still nests")
+		})
+	}
+}
+
 func TestInstallDirInvalid(t *testing.T) {
 	for _, dir := range []string{
 		`\`, "//", `Company\..\MyApp`, `.\MyApp`,

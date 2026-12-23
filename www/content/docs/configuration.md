@@ -831,10 +831,11 @@ msi:
   # unrelated products. An explicit upgrade_code can retain a known lineage.
   upgrade_code: "{ABCDEF01-2345-6789-ABCD-EF0123456789}"
 
-  # Name of the default install folder (defaults to product_name). It is
-  # created under Program Files (the 64-bit one for 64-bit packages) for
-  # per-machine installs and under %LOCALAPPDATA%\Programs for per-user
-  # installs; users can redirect it with `msiexec INSTALLFOLDER=...`.
+  # Name of the default install folder (defaults to product_name, and is
+  # required when product_name contains `\` or `/`). It is created under
+  # Program Files (the 64-bit one for 64-bit packages) for per-machine
+  # installs and under %LOCALAPPDATA%\Programs for per-user installs; users
+  # can redirect it with `msiexec INSTALLFOLDER=...`.
   # A relative path such as `My Company\My Application` (`\` or `/`) nests
   # the install folder, for example `C:\Program Files\My Company\My Application`.
   # The chosen target is saved under a package-owned registry key and recovered

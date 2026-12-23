@@ -145,7 +145,9 @@ func (*MSI) SetPackagerDefaults(info *nfpm.Info) {
 	if info.MSI.Manufacturer == "" {
 		info.MSI.Manufacturer = maintainer.VendorOrMaintainer(info.Vendor, info.Maintainer)
 	}
-	if info.MSI.InstallDir == "" {
+	// A separator in the product name must not nest the install folder, so
+	// install_dir stays empty then and validateInstallDir asks for one.
+	if info.MSI.InstallDir == "" && !strings.ContainsAny(info.MSI.ProductName, `\/`) {
 		info.MSI.InstallDir = info.MSI.ProductName
 	}
 	for i := range info.MSI.Services {

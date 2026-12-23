@@ -102,6 +102,11 @@ func validatePathTree(info *nfpm.Info, filePaths map[string]string) error {
 // Other characters Windows does not allow in a folder name are left to the MSI
 // compiler, which reports them per segment.
 func validateInstallDir(info *nfpm.Info) error {
+	if info.MSI.InstallDir == "" {
+		return fmt.Errorf(
+			"package msi.product_name %q contains a path separator, so it cannot be the default install folder name; set msi.install_dir",
+			info.MSI.ProductName)
+	}
 	if !strings.ContainsAny(info.MSI.InstallDir, `\/`) {
 		return nil
 	}
