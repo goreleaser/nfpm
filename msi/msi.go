@@ -327,9 +327,10 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 // platform's 64- or 32-bit one) for per-machine installs, the user's
 // "%LOCALAPPDATA%\Programs" for per-user installs. A nested install_dir such
 // as "Company\Product" declares one directory per parent folder through
-// ids.dirID, the lookup addContents uses, so contents placed there explicitly
-// share them however they spell the path. It returns the set of directory IDs
-// already declared so addContents does not redeclare them.
+// ids.dirID, the lookup addContents uses. mapPackageDestination gives contents
+// placed there explicitly the same spelling, so they share the directories. It
+// returns the set of directory IDs already declared so addContents does not
+// redeclare them.
 func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) (map[string]bool, error) {
 	created := map[string]bool{installFolder: true}
 	segments := installDirSegments(info)
@@ -624,11 +625,9 @@ func (t *idTable) id(prefix, seed string) (string, error) {
 // dirID returns the Directory identifier for a directory path below a root
 // directory ID, such as "ProgramFiles64Folder/Company". Windows folder names
 // are case-insensitive, so every spelling of a path gets the identifier
-// derived from the first one seen. Names are matched by their uppercase form
-// because that is how go-msi detects duplicate siblings; lowercasing differs
-// for letters such as the long s (U+017F), whose uppercase is a plain "S".
+// derived from the first one seen.
 func (t *idTable) dirID(dirPath string) (string, error) {
-	key := strings.ToUpper(dirPath)
+	key := strings.ToLower(dirPath)
 	if id, ok := t.dirs[key]; ok {
 		return id, nil
 	}

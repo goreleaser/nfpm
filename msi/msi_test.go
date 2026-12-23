@@ -602,11 +602,31 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
 	})
 
+	t.Run("nested shares folders below a parent spelled two ways", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = "\u017fuite/Product"
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/Program Files/Suite/sub/app.exe"},
+			{Source: "../testdata/whatever.conf", Destination: "/Program Files/\u017fuite/sub/shared.conf"},
+		}
+		db := buildDB(t, info)
+		sub := componentFor(t, db, "app.exe")["Directory_"]
+		require.Equal(t, sub, componentFor(t, db, "shared.conf")["Directory_"])
+		installParent, _ := parentOf(t, db, "INSTALLFOLDER")
+		parent, _ := parentOf(t, db, sub.(string))
+		require.Equal(t, installParent, parent)
+	})
+
 	// Names can fold to the same spelling with different UTF-8 lengths: the
-	// long s (U+017F) is two bytes and folds to "s".
+	// long s (U+017F) is two bytes and folds to "s". Others only match in
+	// uppercase (dotless i, U+0131) or lowercase (dotted I, U+0130).
 	for _, tc := range []struct{ name, installDir, dest string }{
 		{"explicit subtree folds to a different byte length", "\u017fuite", "/Program Files/Suite/shared.conf"},
 		{"nested explicit subtree folds to a different byte length", "Company/\u017fuite", "/Program Files/Company/Suite/shared.conf"},
+		{"explicit subtree only matches in uppercase", "Ix", "/Program Files/\u0131x/shared.conf"},
+		{"nested explicit subtree only matches in uppercase", "Company/Ix", "/Program Files/Company/\u0131x/shared.conf"},
+		{"nested explicit subtree parent only matches in uppercase", "Ix/Product", "/Program Files/\u0131x/Product/shared.conf"},
+		{"nested explicit subtree parent only matches in lowercase", "ix/Product", "/Program Files/\u0130x/Product/shared.conf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := exampleInfo()
@@ -621,8 +641,9 @@ func TestInstallFolder(t *testing.T) {
 	}
 
 	// A single folder is authored as is, so DefaultDir syntax keeps working:
-	// "target:source" and "." for the parent folder itself.
-	for _, dir := range []string{"App:Source", ".", "App:.", ".:Source"} {
+	// "target:source", "short|long" and "." for the parent folder itself. A
+	// one-letter target is not a drive.
+	for _, dir := range []string{"App:Source", "X:Source", "APP~1|My App", ".", "App:.", ".:Source"} {
 		for _, perUser := range []bool{false, true} {
 			t.Run(fmt.Sprintf("single folder DefaultDir %s per user %t", dir, perUser), func(t *testing.T) {
 				info := exampleInfo()
@@ -638,11 +659,26 @@ func TestInstallFolder(t *testing.T) {
 	}
 }
 
+// TestContentDirectorySpelling pins the lookup for ordinary content folders:
+// spellings that match in lowercase share the first one's directory. The
+// Kelvin sign (U+212A) lowercases to "k" but is its own uppercase.
+func TestContentDirectorySpelling(t *testing.T) {
+	info := exampleInfo()
+	info.MSI.InstallDir = "App"
+	info.Contents = []*files.Content{
+		{Source: "../testdata/fake", Destination: "/\u212Ait/a.exe"},
+		{Source: "../testdata/fake", Destination: "/Kit/b.exe"},
+	}
+	db := buildDB(t, info)
+	require.Equal(t, componentFor(t, db, "a.exe")["Directory_"], componentFor(t, db, "b.exe")["Directory_"])
+}
+
 func TestInstallDirInvalid(t *testing.T) {
 	for _, dir := range []string{
 		`\`, "//", `Company\..\MyApp`, `.\MyApp`,
-		`C:\Apps\MyApp`, `C:\`, "C:", "c:MyApp",
+		`C:\Apps\MyApp`, "C:/Apps/MyApp", `C:\`,
 		`Company:Source\MyApp`, `Company\MyApp:Source`,
+		`COMPAN~1|My Company\MyApp`, `Company\MYAPP~1|My App`,
 	} {
 		t.Run(dir, func(t *testing.T) {
 			info := exampleInfo()
@@ -1572,6 +1608,7 @@ func TestResolvedDestinationCollisions(t *testing.T) {
 		{name: "nested install folder", installDir: `Co\Custom Folder`, first: "/sub/app.exe", second: "/Program Files/co/custom folder/sub/app.exe"},
 		{name: "nested per-user folder", perUser: true, installDir: "Co/App", first: "/app.exe", second: "/AppData/Local/Programs/Co/App/app.exe"},
 		{name: "nested install folder parent", installDir: `Co\App`, first: "/app.exe", second: "/Program Files/Co/app.exe", allowed: true},
+		{name: "nested install folder parent spelled two ways", installDir: "\u017fuite/App", first: "/Program Files/Suite/app.exe", second: "/Program Files/\u017fuite/app.exe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := exampleInfo()
