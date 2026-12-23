@@ -94,12 +94,13 @@ func (ArchLinux) ConventionalFileName(info *nfpm.Info) string {
 // the prerelease. Pacman ranks a version with a trailing alphabetic segment
 // below the same version without it (1.2.0rc1 < 1.2.0), but a trailing
 // number above it (1.2.01 > 1.2.0). A prerelease that does not start with a
-// letter therefore gets a "pre" marker, so every prerelease sorts below the
-// final release.
+// letter therefore gets a "pre+" marker, so every prerelease sorts below the
+// final release. SemVer does not allow "+" inside a prerelease, so the result
+// never collides with a literal one such as "pre1" or "pre.1".
 func archVersion(info *nfpm.Info) string {
 	prerelease := strings.ReplaceAll(info.Prerelease, "-", "_")
 	if prerelease != "" && !isASCIILetter(prerelease[0]) {
-		prerelease = "pre" + prerelease
+		prerelease = "pre+" + prerelease
 	}
 	return info.Version + prerelease
 }
