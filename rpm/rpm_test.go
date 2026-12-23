@@ -215,6 +215,30 @@ func TestRPMSupplements(t *testing.T) {
 	require.Equal(t, []string{"", "5.0"}, versions)
 }
 
+func TestInvalidRelations(t *testing.T) {
+	bad := []string{"zsh >>> 5.0"}
+	for field, set := range map[string]func(*nfpm.Info){
+		"depends":           func(i *nfpm.Info) { i.Depends = bad },
+		"recommends":        func(i *nfpm.Info) { i.Recommends = bad },
+		"suggests":          func(i *nfpm.Info) { i.Suggests = bad },
+		"conflicts":         func(i *nfpm.Info) { i.Conflicts = bad },
+		"provides":          func(i *nfpm.Info) { i.Provides = bad },
+		"replaces":          func(i *nfpm.Info) { i.Replaces = bad },
+		"rpm.supplements":   func(i *nfpm.Info) { i.RPM.Supplements = bad },
+		"rpm.requires.post": func(i *nfpm.Info) { i.RPM.Requires.Post = bad },
+	} {
+		for _, packager := range []*RPM{DefaultRPM, DefaultSRPM} {
+			t.Run(packager.format.String()+"/"+field, func(t *testing.T) {
+				info := exampleInfo()
+				set(info)
+				err := packager.Package(info, io.Discard)
+				require.ErrorContains(t, err, field+": ")
+				require.ErrorContains(t, err, `unknown version operator ">>>"`)
+			})
+		}
+	}
+}
+
 func TestRPMScriptRequires(t *testing.T) {
 	dir := t.TempDir()
 	contents := func() files.Contents {
