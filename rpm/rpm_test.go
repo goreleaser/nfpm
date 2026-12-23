@@ -26,13 +26,15 @@ import (
 )
 
 const (
-	tagProvideName    = 1047
-	tagRequireFlags   = 1048
-	tagRequireName    = 1049
-	tagRequireVersion = 1050
-	tagFileLangs      = 1097
-	tagProvideFlags   = 1112
-	tagProvideVersion = 1113
+	tagProvideName       = 1047
+	tagRequireFlags      = 1048
+	tagRequireName       = 1049
+	tagRequireVersion    = 1050
+	tagFileLangs         = 1097
+	tagSupplementName    = 5052
+	tagSupplementVersion = 5053
+	tagProvideFlags      = 1112
+	tagProvideVersion    = 1113
 )
 
 func exampleInfo() *nfpm.Info {
@@ -193,6 +195,24 @@ func TestRPMPostRequires(t *testing.T) {
 
 	requireRPMRequire(t, names, versions, flags, "systemd", "", rpmSenseScriptPost)
 	requireRPMRequire(t, names, versions, flags, "coreutils", "9.0", rpmSenseScriptPost|4|8)
+}
+
+func TestRPMSupplements(t *testing.T) {
+	info := exampleInfo()
+	info.RPM.Supplements = []string{"(foo and bar)", "zsh >= 5.0"}
+
+	var buf bytes.Buffer
+	require.NoError(t, DefaultRPM.Package(info, &buf))
+
+	rpm, err := rpmutils.ReadRpm(&buf)
+	require.NoError(t, err)
+
+	names, err := rpm.Header.GetStrings(tagSupplementName)
+	require.NoError(t, err)
+	require.Equal(t, []string{"(foo and bar)", "zsh"}, names)
+	versions, err := rpm.Header.GetStrings(tagSupplementVersion)
+	require.NoError(t, err)
+	require.Equal(t, []string{"", "5.0"}, versions)
 }
 
 func TestRPMScriptRequires(t *testing.T) {

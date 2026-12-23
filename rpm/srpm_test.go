@@ -133,6 +133,16 @@ func TestSRPMSpecContents(t *testing.T) {
 	require.Contains(t, spec, `echo "Preinstall"`)
 }
 
+func TestSRPMGenerateSpecSupplements(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = nil
+	info.RPM.Supplements = []string{"(foo and bar)"}
+
+	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
+	require.NoError(t, err)
+	require.Contains(t, spec, "Supplements: (foo and bar)\n")
+}
+
 func TestSRPMGenerateSpecFileDirectives(t *testing.T) {
 	info := nfpm.WithDefaults(&nfpm.Info{
 		Name:        "spectest",

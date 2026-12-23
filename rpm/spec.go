@@ -80,6 +80,9 @@ func generateSpec(info *nfpm.Info, sourceName string) (string, error) {
 	for _, dep := range info.Suggests {
 		writeField("Suggests", dep)
 	}
+	for _, dep := range info.RPM.Supplements {
+		writeField("Supplements", dep)
+	}
 
 	writeField("Source0", sourceName)
 

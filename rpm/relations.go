@@ -23,6 +23,7 @@ func applyRelations(b rpm.PackageBuilder, info *nfpm.Info) error {
 	addAll(b.Recommends(), info.Recommends)
 	addAll(b.Obsoletes(), info.Replaces)
 	addAll(b.Suggests(), info.Suggests)
+	addAll(b.Supplements(), info.RPM.Supplements)
 	addAll(b.Conflicts(), info.Conflicts)
 
 	// Requires(post) dependencies carry the post-install scriptlet sense.

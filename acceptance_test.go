@@ -205,6 +205,7 @@ func TestRPMSpecific(t *testing.T) {
 		"directories",
 		"verify",
 		"postrequires",
+		"supplements",
 		"elfcolors",
 		"isaprovide",
 		"scriptrequires",

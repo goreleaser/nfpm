@@ -235,6 +235,12 @@ RUN rpm -qp --qf '[%{REQUIRENAME} %{REQUIREFLAGS} %{REQUIREVERSION}\n]' /tmp/foo
 RUN rpm -qp --qf '[%{REQUIRENAME} %{REQUIREFLAGS} %{REQUIREVERSION}\n]' /tmp/foo.rpm | grep -E '^bash 1024 ?$'
 RUN rpm -qp --qf '[%{REQUIRENAME} %{REQUIREFLAGS} %{REQUIREVERSION}\n]' /tmp/foo.rpm | grep -E '^coreutils 1036 9\.0$'
 
+# ---- supplements test ----
+FROM min AS supplements
+RUN rpm -qp --supplements /tmp/foo.rpm
+RUN rpm -qp --supplements /tmp/foo.rpm | grep -Fx '(bash and coreutils)'
+RUN rpm -qp --supplements /tmp/foo.rpm | grep -Fx 'zsh >= 5.0'
+
 # ---- elfcolors test ----
 FROM min AS elfcolors
 RUN rpm -q --qf '[%{FILECOLORS} %{FILENAMES}\n]' foo
