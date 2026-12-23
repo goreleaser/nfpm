@@ -82,7 +82,7 @@ func (ArchLinux) ConventionalFileName(info *nfpm.Info) string {
 	name := fmt.Sprintf(
 		"%s-%s-%d-%s.pkg.tar.zst",
 		info.Name,
-		archVersion(info),
+		info.Version+archPrerelease(info),
 		pkgrel,
 		info.Arch,
 	)
@@ -90,19 +90,30 @@ func (ArchLinux) ConventionalFileName(info *nfpm.Info) string {
 	return validPkgName(name)
 }
 
-// archVersion returns the pkgver without the pkgrel: the version followed by
-// the prerelease. Pacman ranks a version with a trailing alphabetic segment
-// below the same version without it (1.2.0rc1 < 1.2.0), but a trailing
-// number above it (1.2.01 > 1.2.0). A prerelease that does not start with a
-// letter therefore gets a "pre+" marker, so every prerelease sorts below the
-// final release. SemVer does not allow "+" inside a prerelease, so the result
-// never collides with a literal one such as "pre1" or "pre.1".
-func archVersion(info *nfpm.Info) string {
+// archPrerelease returns the prerelease as it follows the version in the file
+// name and in pkgver. Pacman ranks a version followed by letters below the same
+// version without them (1.2.0rc1 < 1.2.0), but one followed by a number above
+// it (1.2.01 > 1.2.0). A prerelease that does not start with a letter therefore
+// gets an "A" in front, which also ranks it below every named one, as SemVer
+// does. One that starts with only "A"s gets one more, so the two never compare
+// equal.
+//
+// Nothing can be added to a version that ends in a letter that ranks it below
+// that version, so there the prerelease stays as it is.
+func archPrerelease(info *nfpm.Info) string {
 	prerelease := strings.ReplaceAll(info.Prerelease, "-", "_")
-	if prerelease != "" && !isASCIILetter(prerelease[0]) {
-		prerelease = "pre+" + prerelease
+	if prerelease == "" || endsInLetter(info.Version) {
+		return prerelease
 	}
-	return info.Version + prerelease
+	rest := strings.TrimLeft(prerelease, "A")
+	if rest == "" || !isASCIILetter(rest[0]) {
+		return "A" + prerelease
+	}
+	return prerelease
+}
+
+func endsInLetter(s string) bool {
+	return s != "" && isASCIILetter(s[len(s)-1])
 }
 
 func isASCIILetter(c byte) bool {
@@ -333,8 +344,12 @@ func createPkginfo(info *nfpm.Info, tw *tar.Writer, totalSize int64) (*MtreeEntr
 		pkgrel = 1
 	}
 
-	version := archVersion(info)
+	version := info.Version + archPrerelease(info)
 	pkgver := fmt.Sprintf("%s-%d", version, pkgrel)
+	if endsInLetter(info.Version) {
+		// with the prerelease it would rank above the final release
+		pkgver = fmt.Sprintf("%s-%d", info.Version, pkgrel)
+	}
 	if info.Epoch != "" {
 		epoch, err := strconv.ParseUint(info.Epoch, 10, 64)
 		if err == nil {

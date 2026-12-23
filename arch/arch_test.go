@@ -296,15 +296,12 @@ func TestArchVersionWithPrerelease(t *testing.T) {
 }
 
 func TestArchPrereleaseSortsBelowRelease(t *testing.T) {
-	final := exampleInfo()
-	final.Version = "1.2.0"
-	final.Prerelease = ""
-	finalVer := archVersion(final)
-	require.Equal(t, "1.2.0", finalVer)
-
 	for prerelease, expected := range map[string]string{
-		"1":      "1.2.0pre+1",
-		"0.3":    "1.2.0pre+0.3",
+		"1":      "1.2.0A1",
+		"0.3":    "1.2.0A0.3",
+		"-rc1":   "1.2.0A_rc1",
+		"A1":     "1.2.0AA1",
+		"alpha":  "1.2.0alpha",
 		"beta-1": "1.2.0beta_1",
 		"rc.2":   "1.2.0rc.2",
 	} {
@@ -312,9 +309,7 @@ func TestArchPrereleaseSortsBelowRelease(t *testing.T) {
 			info := exampleInfo()
 			info.Version = "1.2.0"
 			info.Prerelease = prerelease
-			ver := archVersion(info)
-			require.Equal(t, expected, ver)
-			require.Equal(t, -1, pacmanVercmp(ver, finalVer), "%s must sort below %s", ver, finalVer)
+			require.Equal(t, -1, pacmanVercmp(expected, "1.2.0"))
 
 			pkginfoData, err := makeTestPkginfo(t, info)
 			require.NoError(t, err)
@@ -329,27 +324,41 @@ func TestArchPrereleaseSortsBelowRelease(t *testing.T) {
 
 func TestArchNumericPrereleaseIsDistinct(t *testing.T) {
 	for _, epoch := range []string{"", "1"} {
-		t.Run("epoch "+epoch, func(t *testing.T) {
-			names := map[string]string{}
-			pkgvers := map[string]string{}
-			for _, prerelease := range []string{"1", "pre1", "pre.1", "pre-1"} {
-				info := exampleInfo()
-				info.Version = "1.2.0"
-				info.Prerelease = prerelease
-				info.Epoch = epoch
+		build := func(prerelease string) (name, pkgver string) {
+			info := exampleInfo()
+			info.Version = "1.2.0"
+			info.Prerelease = prerelease
+			info.Epoch = epoch
+			pkginfoData, err := makeTestPkginfo(t, info)
+			require.NoError(t, err)
+			return Default.ConventionalFileName(info), extractPkginfoFields(pkginfoData)["pkgver"]
+		}
 
-				name := Default.ConventionalFileName(info)
-				require.NotContains(t, names, name, "%s and %s", names[name], prerelease)
-				names[name] = prerelease
-
-				pkginfoData, err := makeTestPkginfo(t, info)
-				require.NoError(t, err)
-				pkgver := extractPkginfoFields(pkginfoData)["pkgver"]
-				require.NotContains(t, pkgvers, pkgver, "%s and %s", pkgvers[pkgver], prerelease)
-				pkgvers[pkgver] = prerelease
-			}
-		})
+		name, pkgver := build("1")
+		for _, prerelease := range []string{"pre1", "pre.1", "pre-1", "pre+1", "A1", "A.1", "AA1", "a1", "alpha.1"} {
+			t.Run("epoch "+epoch+" "+prerelease, func(t *testing.T) {
+				otherName, otherPkgver := build(prerelease)
+				require.NotEqual(t, name, otherName)
+				require.NotEqual(t, pkgver, otherPkgver)
+				require.Equal(t, -1, pacmanVercmp(strings.TrimPrefix(pkgver, "1:"), strings.TrimPrefix(otherPkgver, "1:")))
+			})
+		}
 	}
+}
+
+func TestArchVersionEndingInLetter(t *testing.T) {
+	info := exampleInfo()
+	info.VersionSchema = "none"
+	info.Version = "1.2.0foo"
+	info.Prerelease = "rc1"
+
+	// nothing that starts with 1.2.0foo sorts below it
+	require.Equal(t, 1, pacmanVercmp("1.2.0foorc1", "1.2.0foo"))
+
+	pkginfoData, err := makeTestPkginfo(t, info)
+	require.NoError(t, err)
+	require.Equal(t, "1.2.0foo-1", extractPkginfoFields(pkginfoData)["pkgver"])
+	require.Equal(t, "foo-test-1.2.0foorc1-1-x86_64.pkg.tar.zst", Default.ConventionalFileName(info))
 }
 
 // pacmanVercmp is a port of rpmvercmp from pacman's lib/libalpm/version.c,
