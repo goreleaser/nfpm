@@ -9,6 +9,7 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -558,6 +559,15 @@ func TestInstallFolder(t *testing.T) {
 			"nested shares parents with explicit contents in another case",
 			`My Company\My Application`, "/Program Files/my company/shared.conf", "My Company",
 		},
+		// The long s (U+017F) uppercases to "S" but is its own lowercase.
+		{
+			"nested shares parents that only match in uppercase",
+			"\u017fuite/Product", "/Program Files/Suite/shared.conf", "\u017fuite",
+		},
+		{
+			"nested shares parents with explicit contents that only match in uppercase",
+			"Suite/Product", "/Program Files/\u017fuite/shared.conf", "Suite",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := exampleInfo()
@@ -609,10 +619,31 @@ func TestInstallFolder(t *testing.T) {
 			require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "shared.conf")["Directory_"])
 		})
 	}
+
+	// A single folder is authored as is, so DefaultDir syntax keeps working:
+	// "target:source" and "." for the parent folder itself.
+	for _, dir := range []string{"App:Source", ".", "App:.", ".:Source"} {
+		for _, perUser := range []bool{false, true} {
+			t.Run(fmt.Sprintf("single folder DefaultDir %s per user %t", dir, perUser), func(t *testing.T) {
+				info := exampleInfo()
+				info.MSI.PerUser = perUser
+				info.MSI.InstallDir = dir
+				info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+				db := buildDB(t, info)
+				row := rowWhere(t, tableRows(t, db, "Directory"), "Directory", "INSTALLFOLDER")
+				require.Equal(t, dir, row["DefaultDir"])
+				require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
+			})
+		}
+	}
 }
 
 func TestInstallDirInvalid(t *testing.T) {
-	for _, dir := range []string{`\`, "//", `C:\Apps\MyApp`, `Company\..\MyApp`, `.\MyApp`} {
+	for _, dir := range []string{
+		`\`, "//", `Company\..\MyApp`, `.\MyApp`,
+		`C:\Apps\MyApp`, `C:\`, "C:", "c:MyApp",
+		`Company:Source\MyApp`, `Company\MyApp:Source`,
+	} {
 		t.Run(dir, func(t *testing.T) {
 			info := exampleInfo()
 			info.MSI.InstallDir = dir

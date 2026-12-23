@@ -624,9 +624,11 @@ func (t *idTable) id(prefix, seed string) (string, error) {
 // dirID returns the Directory identifier for a directory path below a root
 // directory ID, such as "ProgramFiles64Folder/Company". Windows folder names
 // are case-insensitive, so every spelling of a path gets the identifier
-// derived from the first one seen.
+// derived from the first one seen. Names are matched by their uppercase form
+// because that is how go-msi detects duplicate siblings; lowercasing differs
+// for letters such as the long s (U+017F), whose uppercase is a plain "S".
 func (t *idTable) dirID(dirPath string) (string, error) {
-	key := strings.ToLower(dirPath)
+	key := strings.ToUpper(dirPath)
 	if id, ok := t.dirs[key]; ok {
 		return id, nil
 	}

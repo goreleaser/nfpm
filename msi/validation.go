@@ -97,15 +97,19 @@ func validatePathTree(info *nfpm.Info, filePaths map[string]string) error {
 }
 
 // validateInstallDir accepts a folder name or a relative folder path such as
-// "Company\Product" for msi.install_dir. Characters Windows does not allow in
-// a folder name are left to the MSI compiler, which reports them per segment.
+// "Company\Product" for msi.install_dir. A single folder is handed to the MSI
+// compiler as is, so it may use DefaultDir syntax such as "target:source" or
+// "."; the folders of a nested path must be plain names. Characters Windows
+// does not allow in a folder name are left to the MSI compiler, which reports
+// them per segment.
 func validateInstallDir(info *nfpm.Info) error {
 	segments := installDirSegments(info)
 	if len(segments) == 0 {
 		return fmt.Errorf("package msi.install_dir %q must name a folder", info.MSI.InstallDir)
 	}
+	nested := len(segments) > 1
 	for _, seg := range segments {
-		if seg == "." || seg == ".." || strings.Contains(seg, ":") {
+		if hasDriveLetter(seg) || nested && (seg == "." || seg == ".." || strings.Contains(seg, ":")) {
 			return fmt.Errorf(
 				"package msi.install_dir %q must be a folder name or a relative path such as %q, "+
 					"created under Program Files (or %%LOCALAPPDATA%%\\Programs for per-user installs)",
@@ -113,6 +117,11 @@ func validateInstallDir(info *nfpm.Info) error {
 		}
 	}
 	return nil
+}
+
+// hasDriveLetter reports whether p starts with a drive such as "C:".
+func hasDriveLetter(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && (p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z')
 }
 
 // mapPackageDestination routes the product's explicit Program Files subtree
