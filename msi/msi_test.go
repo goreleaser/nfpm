@@ -550,6 +550,55 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, []string{"My Application", "My Company", "Programs", "."}, chain(t, db))
 	})
 
+	// removedFolders returns the long names of the folders removed on
+	// uninstall, in table order.
+	removedFolders := func(t *testing.T, db gomsi.Database) []string {
+		t.Helper()
+		if !hasTable(db, "RemoveFile") {
+			return nil
+		}
+		var names []string
+		for _, r := range tableRows(t, db, "RemoveFile") {
+			require.Nil(t, r["FileName"], "only the folder itself is removed")
+			require.Equal(t, int16(2), r["InstallMode"], "folders are removed on uninstall only")
+			require.Equal(t, "NfpmInstallLocation", r["Component_"])
+			_, name := parentOf(t, db, r["DirProperty"].(string))
+			names = append(names, name)
+		}
+		return names
+	}
+
+	t.Run("nested per user removes its folders", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.PerUser = true
+		info.MSI.InstallDir = `My Company\Tools\My Application`
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/app.exe"},
+			{Source: "../testdata/whatever.conf", Destination: "/etc/app/app.conf"},
+			{Source: "../testdata/whatever.conf", Destination: "/AppData/Roaming/Other/app.conf"},
+		}
+		require.Equal(t,
+			[]string{"app", "etc", "My Application", "Tools", "My Company"},
+			removedFolders(t, buildDB(t, info)),
+			"every folder of the install path goes, children before their parents")
+	})
+
+	for _, tc := range []struct {
+		name, installDir string
+		perUser          bool
+	}{
+		{"single per-user folder", "My Application", true},
+		{"nested per-machine folder", `My Company\My Application`, false},
+	} {
+		t.Run(tc.name+" adds no folder removal", func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.PerUser = tc.perUser
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/etc/app.exe"}}
+			require.Empty(t, removedFolders(t, buildDB(t, info)))
+		})
+	}
+
 	for _, tc := range []struct{ name, installDir, dest, parent string }{
 		{
 			"nested shares parents with explicit contents",
