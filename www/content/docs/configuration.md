@@ -399,6 +399,11 @@ rpm:
     post:
       - systemd
 
+  # Weak reverse dependencies: the package manager also installs this package
+  # when the given packages are installed. Useful for plugins and add-ons.
+  supplements:
+    - (foo and bar)
+
   # The package group. This option is deprecated by most distros
   # but required by old distros like CentOS 5 / EL 5 and earlier.
   group: Unspecified

@@ -2,6 +2,7 @@ package rpm
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -131,6 +132,29 @@ func TestSRPMSpecContents(t *testing.T) {
 	require.Contains(t, spec, "%posttrans\n")
 	require.Contains(t, spec, "%verifyscript\n")
 	require.Contains(t, spec, `echo "Preinstall"`)
+}
+
+func TestSRPMGenerateSpecSupplements(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = nil
+	info.RPM.Supplements = []string{"(foo and bar)", "zsh>=5.0"}
+
+	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
+	require.NoError(t, err)
+	require.Contains(t, spec, "Supplements: (foo and bar)\n")
+	require.Contains(t, spec, "Supplements: zsh >= 5.0\n")
+}
+
+// A spec line may hold several dependencies, so an entry of depends may too.
+func TestSRPMGroupedRequires(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = nil
+	info.Depends = []string{"bash, coreutils"}
+	require.NoError(t, DefaultSRPM.Package(info, io.Discard))
+
+	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
+	require.NoError(t, err)
+	require.Contains(t, spec, "Requires: bash, coreutils\n")
 }
 
 func TestSRPMGenerateSpecFileDirectives(t *testing.T) {
