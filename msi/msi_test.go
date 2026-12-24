@@ -532,7 +532,7 @@ func TestInstallFolder(t *testing.T) {
 	t.Run("nested 32bit with forward slashes", func(t *testing.T) {
 		info := exampleInfo()
 		info.Arch = "386"
-		info.MSI.InstallDir = "/My Company//Tools/My Application/"
+		info.MSI.InstallDir = "My Company//Tools/My Application/"
 		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
 		db := buildDB(t, info)
 		require.Equal(t, []string{"My Application", "Tools", "My Company", "."}, chain(t, db))
@@ -697,6 +697,8 @@ func TestInstallDirInvalid(t *testing.T) {
 	for _, dir := range []string{
 		`\`, "//", `Company\..\MyApp`, `.\MyApp`,
 		`C:\Apps\MyApp`, "C:/Apps/MyApp", `C:\`,
+		`\Company\MyApp`, "/Company/MyApp", `\MyApp`, "/MyApp",
+		`\\server\share\MyApp`, "//server/share/MyApp",
 		`Company:Source\MyApp`, `Company\MyApp:Source`,
 		`COMPAN~1|My Company\MyApp`, `Company\MYAPP~1|My App`,
 	} {

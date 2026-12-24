@@ -99,6 +99,7 @@ func validatePathTree(info *nfpm.Info, filePaths map[string]string) error {
 // "Company\Product" for msi.install_dir. A value without a separator is handed
 // to the MSI compiler as is, so it may use DefaultDir syntax such as
 // "target:source" or "short|long"; the folders of a path must be plain names.
+// A leading separator marks a rooted or UNC path, which is not relative.
 // Other characters Windows does not allow in a folder name are left to the MSI
 // compiler, which reports them per segment.
 func validateInstallDir(info *nfpm.Info) error {
@@ -107,20 +108,21 @@ func validateInstallDir(info *nfpm.Info) error {
 			"package msi.product_name %q contains a path separator, so it cannot be the default install folder name; set msi.install_dir",
 			info.MSI.ProductName)
 	}
-	if !strings.ContainsAny(info.MSI.InstallDir, `\/`) {
+	separator := strings.IndexAny(info.MSI.InstallDir, `\/`)
+	if separator < 0 {
 		return nil
 	}
-	segments := installDirSegments(info)
-	if len(segments) == 0 {
-		return fmt.Errorf("package msi.install_dir %q must name a folder", info.MSI.InstallDir)
-	}
-	for _, seg := range segments {
+	valid := separator > 0
+	for _, seg := range installDirSegments(info) {
 		if seg == "." || seg == ".." || strings.ContainsAny(seg, ":|") {
-			return fmt.Errorf(
-				"package msi.install_dir %q must be a folder name or a relative path such as %q, "+
-					"created under Program Files (or %%LOCALAPPDATA%%\\Programs for per-user installs)",
-				info.MSI.InstallDir, `Company\Product`)
+			valid = false
 		}
+	}
+	if !valid {
+		return fmt.Errorf(
+			"package msi.install_dir %q must be a folder name or a relative path such as %q, "+
+				"created under Program Files (or %%LOCALAPPDATA%%\\Programs for per-user installs)",
+			info.MSI.InstallDir, `Company\Product`)
 	}
 	return nil
 }
