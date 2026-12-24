@@ -2,6 +2,7 @@ package rpm
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -141,6 +142,18 @@ func TestSRPMGenerateSpecSupplements(t *testing.T) {
 	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
 	require.NoError(t, err)
 	require.Contains(t, spec, "Supplements: (foo and bar)\n")
+}
+
+// A spec line may hold several dependencies, so an entry of depends may too.
+func TestSRPMGroupedRequires(t *testing.T) {
+	info := exampleInfo()
+	info.Contents = nil
+	info.Depends = []string{"bash, coreutils"}
+	require.NoError(t, DefaultSRPM.Package(info, io.Discard))
+
+	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
+	require.NoError(t, err)
+	require.Contains(t, spec, "Requires: bash, coreutils\n")
 }
 
 func TestSRPMGenerateSpecFileDirectives(t *testing.T) {

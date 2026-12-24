@@ -125,10 +125,6 @@ func (r *RPM) Package(info *nfpm.Info, w io.Writer) (err error) {
 		return err
 	}
 
-	if err = validateRelations(info); err != nil {
-		return err
-	}
-
 	if r.format == formatSRPM {
 		return r.packageSRPM(info, w)
 	}
