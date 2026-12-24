@@ -137,11 +137,12 @@ func TestSRPMSpecContents(t *testing.T) {
 func TestSRPMGenerateSpecSupplements(t *testing.T) {
 	info := exampleInfo()
 	info.Contents = nil
-	info.RPM.Supplements = []string{"(foo and bar)"}
+	info.RPM.Supplements = []string{"(foo and bar)", "zsh>=5.0"}
 
 	spec, err := generateSpec(info, "foo-1.0.0.tar.gz")
 	require.NoError(t, err)
 	require.Contains(t, spec, "Supplements: (foo and bar)\n")
+	require.Contains(t, spec, "Supplements: zsh >= 5.0\n")
 }
 
 // A spec line may hold several dependencies, so an entry of depends may too.

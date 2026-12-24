@@ -82,10 +82,11 @@ func generateSpec(info *nfpm.Info, sourceName string) (string, error) {
 		writeField("Suggests", dep)
 	}
 	for _, dep := range info.RPM.Supplements {
-		if _, err := rpm.ParseRelation(dep); err != nil {
+		rel, err := rpm.ParseRelation(dep)
+		if err != nil {
 			return "", fmt.Errorf("rpm.supplements: %w", err)
 		}
-		writeField("Supplements", dep)
+		writeField("Supplements", rel.String())
 	}
 
 	writeField("Source0", sourceName)
