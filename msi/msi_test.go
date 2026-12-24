@@ -9,6 +9,7 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -500,6 +501,263 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, 2|8, db.Summary().WordCount(), "per-user packages must be authored as non-elevating")
 		require.GreaterOrEqual(t, db.Summary().PageCount(), 400, "non-elevating packages require MSI 4.0")
 	})
+
+	// chain walks INSTALLFOLDER's parents up to TARGETDIR and returns their
+	// long names, INSTALLFOLDER first.
+	chain := func(t *testing.T, db gomsi.Database) []string {
+		t.Helper()
+		var names []string
+		for dir := "INSTALLFOLDER"; dir != "TARGETDIR"; {
+			parent, name := parentOf(t, db, dir)
+			names = append(names, name)
+			dir = parent
+		}
+		return names
+	}
+
+	t.Run("nested 64bit", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "My Company", "."}, chain(t, db))
+		parent, _ := parentOf(t, db, "INSTALLFOLDER")
+		grandparent, _ := parentOf(t, db, parent)
+		require.Equal(t, "ProgramFiles64Folder", grandparent)
+
+		comp := componentFor(t, db, "app.exe")
+		require.Equal(t, "INSTALLFOLDER", comp["Directory_"])
+	})
+
+	t.Run("nested 32bit with forward slashes", func(t *testing.T) {
+		info := exampleInfo()
+		info.Arch = "386"
+		info.MSI.InstallDir = "My Company//Tools/My Application/"
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "Tools", "My Company", "."}, chain(t, db))
+		for _, r := range tableRows(t, db, "Directory") {
+			require.NotEqual(t, "ProgramFiles64Folder", r["Directory"])
+		}
+	})
+
+	t.Run("nested per user", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.PerUser = true
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		db := buildDB(t, info)
+		require.Equal(t, []string{"My Application", "My Company", "Programs", "."}, chain(t, db))
+	})
+
+	// removedFolders returns the long names of the folders removed on
+	// uninstall, in table order.
+	removedFolders := func(t *testing.T, db gomsi.Database) []string {
+		t.Helper()
+		if !hasTable(db, "RemoveFile") {
+			return nil
+		}
+		var names []string
+		for _, r := range tableRows(t, db, "RemoveFile") {
+			require.Nil(t, r["FileName"], "only the folder itself is removed")
+			require.Equal(t, int16(2), r["InstallMode"], "folders are removed on uninstall only")
+			require.Equal(t, "NfpmInstallLocation", r["Component_"])
+			_, name := parentOf(t, db, r["DirProperty"].(string))
+			names = append(names, name)
+		}
+		return names
+	}
+
+	t.Run("nested per user removes its folders", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.PerUser = true
+		info.MSI.InstallDir = `My Company\Tools\My Application`
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/app.exe"},
+			{Source: "../testdata/whatever.conf", Destination: "/etc/app/app.conf"},
+			{Source: "../testdata/whatever.conf", Destination: "/AppData/Roaming/Other/app.conf"},
+		}
+		require.Equal(t,
+			[]string{"app", "etc", "My Application", "Tools", "My Company"},
+			removedFolders(t, buildDB(t, info)),
+			"every folder of the install path goes, children before their parents")
+	})
+
+	for _, tc := range []struct {
+		name, installDir string
+		perUser          bool
+	}{
+		{"single per-user folder", "My Application", true},
+		{"nested per-machine folder", `My Company\My Application`, false},
+	} {
+		t.Run(tc.name+" adds no folder removal", func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.PerUser = tc.perUser
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/etc/app.exe"}}
+			require.Empty(t, removedFolders(t, buildDB(t, info)))
+		})
+	}
+
+	for _, tc := range []struct{ name, installDir, dest, parent string }{
+		{
+			"nested shares parents with explicit contents",
+			`My Company\My Application`, "/Program Files/My Company/shared.conf", "My Company",
+		},
+		{
+			"nested shares parents with explicit contents in another case",
+			`My Company\My Application`, "/Program Files/my company/shared.conf", "My Company",
+		},
+		// The long s (U+017F) uppercases to "S" but is its own lowercase.
+		{
+			"nested shares parents that only match in uppercase",
+			"\u017fuite/Product", "/Program Files/Suite/shared.conf", "\u017fuite",
+		},
+		{
+			"nested shares parents with explicit contents that only match in uppercase",
+			"Suite/Product", "/Program Files/\u017fuite/shared.conf", "Suite",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{
+				{Source: "../testdata/fake", Destination: "/app.exe"},
+				{Source: "../testdata/whatever.conf", Destination: tc.dest},
+			}
+			db := buildDB(t, info)
+			installParent, _ := parentOf(t, db, "INSTALLFOLDER")
+			comp := componentFor(t, db, "shared.conf")
+			require.Equal(t, installParent, comp["Directory_"],
+				"a file in the install folder's parent must reuse its Directory row")
+			var parentDirs []string
+			for _, r := range tableRows(t, db, "Directory") {
+				if long := longName(r["DefaultDir"]); strings.EqualFold(long, tc.parent) {
+					parentDirs = append(parentDirs, long)
+				}
+			}
+			require.Equal(t, []string{tc.parent}, parentDirs,
+				"the folder keeps the install_dir spelling and is declared once")
+		})
+	}
+
+	t.Run("nested explicit subtree uses INSTALLFOLDER", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = `My Company\My Application`
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/Program Files/my company/my application/app.exe"},
+		}
+		db := buildDB(t, info)
+		require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
+	})
+
+	t.Run("nested shares folders below a parent spelled two ways", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.InstallDir = "\u017fuite/Product"
+		info.Contents = []*files.Content{
+			{Source: "../testdata/fake", Destination: "/Program Files/Suite/sub/app.exe"},
+			{Source: "../testdata/whatever.conf", Destination: "/Program Files/\u017fuite/sub/shared.conf"},
+		}
+		db := buildDB(t, info)
+		sub := componentFor(t, db, "app.exe")["Directory_"]
+		require.Equal(t, sub, componentFor(t, db, "shared.conf")["Directory_"])
+		installParent, _ := parentOf(t, db, "INSTALLFOLDER")
+		parent, _ := parentOf(t, db, sub.(string))
+		require.Equal(t, installParent, parent)
+	})
+
+	// Names can fold to the same spelling with different UTF-8 lengths: the
+	// long s (U+017F) is two bytes and folds to "s". Others only match in
+	// uppercase (dotless i, U+0131) or lowercase (dotted I, U+0130).
+	for _, tc := range []struct{ name, installDir, dest string }{
+		{"explicit subtree folds to a different byte length", "\u017fuite", "/Program Files/Suite/shared.conf"},
+		{"nested explicit subtree folds to a different byte length", "Company/\u017fuite", "/Program Files/Company/Suite/shared.conf"},
+		{"explicit subtree only matches in uppercase", "Ix", "/Program Files/\u0131x/shared.conf"},
+		{"nested explicit subtree only matches in uppercase", "Company/Ix", "/Program Files/Company/\u0131x/shared.conf"},
+		{"nested explicit subtree parent only matches in uppercase", "Ix/Product", "/Program Files/\u0131x/Product/shared.conf"},
+		{"nested explicit subtree parent only matches in lowercase", "ix/Product", "/Program Files/\u0130x/Product/shared.conf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = tc.installDir
+			info.Contents = []*files.Content{
+				{Source: "../testdata/fake", Destination: "/app.exe"},
+				{Source: "../testdata/whatever.conf", Destination: tc.dest},
+			}
+			db := buildDB(t, info)
+			require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "shared.conf")["Directory_"])
+		})
+	}
+
+	// A single folder is authored as is, so DefaultDir syntax keeps working:
+	// "target:source", "short|long" and "." for the parent folder itself. A
+	// one-letter target is not a drive.
+	for _, dir := range []string{"App:Source", "X:Source", "APP~1|My App", ".", "App:.", ".:Source"} {
+		for _, perUser := range []bool{false, true} {
+			t.Run(fmt.Sprintf("single folder DefaultDir %s per user %t", dir, perUser), func(t *testing.T) {
+				info := exampleInfo()
+				info.MSI.PerUser = perUser
+				info.MSI.InstallDir = dir
+				info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+				db := buildDB(t, info)
+				row := rowWhere(t, tableRows(t, db, "Directory"), "Directory", "INSTALLFOLDER")
+				require.Equal(t, dir, row["DefaultDir"])
+				require.Equal(t, "INSTALLFOLDER", componentFor(t, db, "app.exe")["Directory_"])
+			})
+		}
+	}
+}
+
+// TestContentDirectorySpelling pins the lookup for ordinary content folders:
+// spellings that match in lowercase share the first one's directory. The
+// Kelvin sign (U+212A) lowercases to "k" but is its own uppercase.
+func TestContentDirectorySpelling(t *testing.T) {
+	info := exampleInfo()
+	info.MSI.InstallDir = "App"
+	info.Contents = []*files.Content{
+		{Source: "../testdata/fake", Destination: "/\u212Ait/a.exe"},
+		{Source: "../testdata/fake", Destination: "/Kit/b.exe"},
+	}
+	db := buildDB(t, info)
+	require.Equal(t, componentFor(t, db, "a.exe")["Directory_"], componentFor(t, db, "b.exe")["Directory_"])
+}
+
+// TestInstallDirDefaultSeparator proves a separator in the product name never
+// turns into a nested install folder nobody asked for.
+func TestInstallDirDefaultSeparator(t *testing.T) {
+	for _, product := range []string{"TCP/IP Tool", `TCP\IP Tool`} {
+		t.Run(product, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.ProductName = product
+			err := msi.Default.Package(info, io.Discard)
+			require.ErrorContains(t, err, "msi.product_name")
+			require.ErrorContains(t, err, "set msi.install_dir")
+
+			info = exampleInfo()
+			info.MSI.ProductName = product
+			info.MSI.InstallDir = product
+			row := rowWhere(t, tableRows(t, buildDB(t, info), "Directory"), "Directory", "INSTALLFOLDER")
+			require.Equal(t, "IP Tool", longName(row["DefaultDir"]), "an explicit path still nests")
+		})
+	}
+}
+
+func TestInstallDirInvalid(t *testing.T) {
+	for _, dir := range []string{
+		`\`, "//", `Company\..\MyApp`, `.\MyApp`,
+		`C:\Apps\MyApp`, "C:/Apps/MyApp", `C:\`,
+		`\Company\MyApp`, "/Company/MyApp", `\MyApp`, "/MyApp",
+		`\\server\share\MyApp`, "//server/share/MyApp",
+		`Company:Source\MyApp`, `Company\MyApp:Source`,
+		`COMPAN~1|My Company\MyApp`, `Company\MYAPP~1|My App`,
+	} {
+		t.Run(dir, func(t *testing.T) {
+			info := exampleInfo()
+			info.MSI.InstallDir = dir
+			err := msi.Default.Package(info, io.Discard)
+			require.ErrorContains(t, err, "msi.install_dir")
+		})
+	}
 }
 
 func TestUnicodeMetadata(t *testing.T) {
@@ -1418,6 +1676,10 @@ func TestResolvedDestinationCollisions(t *testing.T) {
 		{name: "Windows system directory alias", arch: "386", first: "/Windows/System32/app.dll", second: "/Windows/SysWOW64/app.dll"},
 		{name: "distinct 32 and 64 bit roots", first: "/app.exe", second: "/Program Files (x86)/TestApp/app.exe", allowed: true},
 		{name: "distinct install folders", installDir: "Other", first: "/app.exe", second: "/Program Files/TestApp/app.exe", allowed: true},
+		{name: "nested install folder", installDir: `Co\Custom Folder`, first: "/sub/app.exe", second: "/Program Files/co/custom folder/sub/app.exe"},
+		{name: "nested per-user folder", perUser: true, installDir: "Co/App", first: "/app.exe", second: "/AppData/Local/Programs/Co/App/app.exe"},
+		{name: "nested install folder parent", installDir: `Co\App`, first: "/app.exe", second: "/Program Files/Co/app.exe", allowed: true},
+		{name: "nested install folder parent spelled two ways", installDir: "\u017fuite/App", first: "/Program Files/Suite/app.exe", second: "/Program Files/\u017fuite/app.exe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := exampleInfo()

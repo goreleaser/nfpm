@@ -95,22 +95,77 @@ func validatePathTree(info *nfpm.Info, filePaths map[string]string) error {
 	return nil
 }
 
+// validateInstallDir accepts a folder name or a relative folder path such as
+// "Company\Product" for msi.install_dir. A value without a separator is handed
+// to the MSI compiler as is, so it may use DefaultDir syntax such as
+// "target:source" or "short|long"; the folders of a path must be plain names.
+// A leading separator marks a rooted or UNC path, which is not relative.
+// Other characters Windows does not allow in a folder name are left to the MSI
+// compiler, which reports them per segment.
+func validateInstallDir(info *nfpm.Info) error {
+	if info.MSI.InstallDir == "" {
+		return fmt.Errorf(
+			"package msi.product_name %q contains a path separator, so it cannot be the default install folder name; set msi.install_dir",
+			info.MSI.ProductName)
+	}
+	separator := strings.IndexAny(info.MSI.InstallDir, `\/`)
+	if separator < 0 {
+		return nil
+	}
+	valid := separator > 0
+	for _, seg := range installDirSegments(info) {
+		if seg == "." || seg == ".." || strings.ContainsAny(seg, ":|") {
+			valid = false
+		}
+	}
+	if !valid {
+		return fmt.Errorf(
+			"package msi.install_dir %q must be a folder name or a relative path such as %q, "+
+				"created under Program Files (or %%LOCALAPPDATA%%\\Programs for per-user installs)",
+			info.MSI.InstallDir, `Company\Product`)
+	}
+	return nil
+}
+
 // mapPackageDestination routes the product's explicit Program Files subtree
 // through INSTALLFOLDER too. This gives its files, shortcuts, service and
 // registry references the same target when an installer redirects the folder.
+// Destinations below a parent of a nested install_dir get the parent's
+// install_dir spelling, so they resolve to the directory declared for it.
 func mapPackageDestination(info *nfpm.Info, dest string) (root, defaultDir, rel string) {
 	root, defaultDir, rel = mapDestination(dest, is64bit(info.Arch))
-	productRoot := "ProgramFilesFolder"
-	if is64bit(info.Arch) {
-		productRoot = "ProgramFiles64Folder"
+	if info.MSI.PerUser || root != programFilesFolder(info) {
+		return root, defaultDir, rel
 	}
-	if !info.MSI.PerUser && root == productRoot {
-		parts := strings.SplitN(rel, "/", 2)
-		if len(parts) == 2 && strings.EqualFold(parts[0], info.MSI.InstallDir) {
-			return installFolder, "", parts[1]
+	dirs := installDirSegments(info)
+	parents, leaf := dirs[:len(dirs)-1], dirs[len(dirs)-1]
+	parts := strings.Split(rel, "/")
+	folders := parts[:len(parts)-1]
+	for i, parent := range parents {
+		if i >= len(folders) || !sameParentFolder(folders[i], parent) {
+			return root, defaultDir, strings.Join(parts, "/")
 		}
+		folders[i] = parent
 	}
-	return root, defaultDir, rel
+	if len(folders) >= len(dirs) && sameFolder(folders[len(parents)], leaf) {
+		return installFolder, "", strings.Join(parts[len(dirs):], "/")
+	}
+	return root, defaultDir, strings.Join(parts, "/")
+}
+
+// sameFolder reports whether two folder names match regardless of case.
+// EqualFold misses names that only match in uppercase, such as "Ix" and a
+// dotless "\u0131x", which go-msi rejects as duplicate siblings.
+func sameFolder(a, b string) bool {
+	upperA, upperB := strings.ToUpper(a), strings.ToUpper(b)
+	return upperA == upperB || strings.EqualFold(a, b)
+}
+
+// sameParentFolder is sameFolder plus the lowercase match idTable.dirID applies
+// to every directory, so no spelling dirID resolves to a parent is left out.
+func sameParentFolder(a, b string) bool {
+	lowerA, lowerB := strings.ToLower(a), strings.ToLower(b)
+	return lowerA == lowerB || sameFolder(a, b)
 }
 
 func registryResourceKey(info *nfpm.Info, r nfpm.MSIRegistry) string {
