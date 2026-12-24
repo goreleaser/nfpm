@@ -240,6 +240,7 @@ FROM min AS supplements
 RUN rpm -qp --supplements /tmp/foo.rpm
 RUN rpm -qp --supplements /tmp/foo.rpm | grep -Fx '(bash and coreutils)'
 RUN rpm -qp --supplements /tmp/foo.rpm | grep -Fx 'zsh >= 5.0'
+RUN rpm -qp --requires /tmp/foo.rpm | grep -Fx 'rpmlib(RichDependencies) <= 4.12.0-1'
 
 # ---- elfcolors test ----
 FROM min AS elfcolors

@@ -1,6 +1,9 @@
 package rpm
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/goreleaser/nfpm/v2"
 	"go.digitalxero.dev/rpm"
 )
@@ -8,6 +11,10 @@ import (
 // rpmSenseScriptPost marks a dependency as Requires(post).
 // https://github.com/rpm-software-management/rpm/blob/master/include/rpm/rpmds.h
 const rpmSenseScriptPost = 1 << 10
+
+func isRichDependency(dep string) bool {
+	return strings.HasPrefix(strings.TrimSpace(dep), "(")
+}
 
 // applyRelations maps the nfpm dependency lists onto the package builder.
 func applyRelations(b rpm.PackageBuilder, info *nfpm.Info) error {
@@ -25,6 +32,13 @@ func applyRelations(b rpm.PackageBuilder, info *nfpm.Info) error {
 	addAll(b.Suggests(), info.Suggests)
 	addAll(b.Supplements(), info.RPM.Supplements)
 	addAll(b.Conflicts(), info.Conflicts)
+
+	// Like rpmbuild, so that an rpm without rich dependencies refuses the package.
+	if slices.ContainsFunc(info.RPM.Supplements, isRichDependency) {
+		b.Requires().
+			With("rpmlib(RichDependencies)", "4.12.0-1", rpm.SenseRPMLIB|rpm.SenseLessEqual).
+			Done()
+	}
 
 	// Requires(post) dependencies carry the post-install scriptlet sense.
 	for _, item := range info.RPM.Requires.Post {

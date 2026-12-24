@@ -35,6 +35,10 @@ const (
 	tagSupplementVersion = 5053
 	tagProvideFlags      = 1112
 	tagProvideVersion    = 1113
+
+	rpmSenseLess   = 1 << 1
+	rpmSenseEqual  = 1 << 3
+	rpmSenseRPMLIB = 1 << 24
 )
 
 func exampleInfo() *nfpm.Info {
@@ -198,21 +202,39 @@ func TestRPMPostRequires(t *testing.T) {
 }
 
 func TestRPMSupplements(t *testing.T) {
-	info := exampleInfo()
-	info.RPM.Supplements = []string{"(foo and bar)", "zsh >= 5.0"}
+	header := func(t *testing.T, supplements ...string) *rpmutils.RpmHeader {
+		t.Helper()
+		info := exampleInfo()
+		info.RPM.Supplements = supplements
+		var buf bytes.Buffer
+		require.NoError(t, DefaultRPM.Package(info, &buf))
+		rpm, err := rpmutils.ReadRpm(&buf)
+		require.NoError(t, err)
+		return rpm.Header
+	}
 
-	var buf bytes.Buffer
-	require.NoError(t, DefaultRPM.Package(info, &buf))
-
-	rpm, err := rpmutils.ReadRpm(&buf)
-	require.NoError(t, err)
-
-	names, err := rpm.Header.GetStrings(tagSupplementName)
+	h := header(t, "(foo and bar)", "zsh >= 5.0")
+	names, err := h.GetStrings(tagSupplementName)
 	require.NoError(t, err)
 	require.Equal(t, []string{"(foo and bar)", "zsh"}, names)
-	versions, err := rpm.Header.GetStrings(tagSupplementVersion)
+	versions, err := h.GetStrings(tagSupplementVersion)
 	require.NoError(t, err)
 	require.Equal(t, []string{"", "5.0"}, versions)
+
+	requires, err := h.GetStrings(tagRequireName)
+	require.NoError(t, err)
+	requireVersions, err := h.GetStrings(tagRequireVersion)
+	require.NoError(t, err)
+	flagsRaw, err := h.Get(tagRequireFlags)
+	require.NoError(t, err)
+	flags, ok := flagsRaw.([]uint32)
+	require.True(t, ok)
+	requireRPMRequire(t, requires, requireVersions, flags,
+		"rpmlib(RichDependencies)", "4.12.0-1", rpmSenseRPMLIB|rpmSenseLess|rpmSenseEqual)
+
+	requires, err = header(t, "zsh >= 5.0").GetStrings(tagRequireName)
+	require.NoError(t, err)
+	require.NotContains(t, requires, "rpmlib(RichDependencies)")
 }
 
 func TestInvalidSupplements(t *testing.T) {
