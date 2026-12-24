@@ -34,7 +34,9 @@ func applyRelations(b rpm.PackageBuilder, info *nfpm.Info) error {
 	addAll(b.Conflicts(), info.Conflicts)
 
 	// Like rpmbuild, so that an rpm without rich dependencies refuses the package.
-	if slices.ContainsFunc(info.RPM.Supplements, isRichDependency) {
+	mayBeRich := slices.Concat(info.Depends, info.Recommends, info.Suggests, info.Conflicts,
+		info.RPM.Supplements, info.RPM.Requires.Post)
+	if slices.ContainsFunc(mayBeRich, isRichDependency) {
 		b.Requires().
 			With("rpmlib(RichDependencies)", "4.12.0-1", rpm.SenseRPMLIB|rpm.SenseLessEqual).
 			Done()
