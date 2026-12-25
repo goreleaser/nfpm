@@ -1429,9 +1429,10 @@ func TestTreeMTime(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			configured := !tt.want.IsZero()
 			source := filepath.Join("testdata", "tree")
 			want := tt.want
-			if want.IsZero() {
+			if !configured {
 				source = sourceTreeWithMTime(t)
 				want = sourceMTime
 			}
@@ -1453,9 +1454,19 @@ func TestTreeMTime(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, results)
 
+			symlinks := 0
 			for _, f := range results {
-				if f.Type == files.TypeImplicitDir || f.Type == files.TypeSymlink {
+				if f.Type == files.TypeImplicitDir {
 					continue
+				}
+				if f.Type == files.TypeSymlink {
+					// A tree symlink has no timestamp of its own to read, so
+					// without a configured mtime it falls back to the current
+					// time. Only the configured cases can assert it.
+					if !configured {
+						continue
+					}
+					symlinks++
 				}
 				require.Truef(
 					t,
@@ -1465,6 +1476,9 @@ func TestTreeMTime(t *testing.T) {
 					want,
 					f.FileInfo.MTime,
 				)
+			}
+			if configured {
+				require.NotZero(t, symlinks, "the fixture should hold symlinks to assert")
 			}
 		})
 	}
