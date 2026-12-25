@@ -1377,3 +1377,109 @@ func TestTreeWithDisown(t *testing.T) {
 		require.Equal(t, expect[file.Destination], file.Type, "invalid type for %s", file.Destination)
 	}
 }
+
+// sourceMTime is the timestamp every file and directory of the temporary tree
+// carries, so a fallback that used the current time instead of the file on disk
+// cannot pass the zero-mtime case.
+var sourceMTime = time.Date(2019, 7, 6, 5, 4, 3, 0, time.UTC)
+
+func sourceTreeWithMTime(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "nested")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b"), 0o644))
+	for _, p := range []string{
+		root,
+		dir,
+		filepath.Join(root, "a.txt"),
+		filepath.Join(dir, "b.txt"),
+	} {
+		require.NoError(t, os.Chtimes(p, sourceMTime, sourceMTime))
+	}
+	return root
+}
+
+func TestTreeMTime(t *testing.T) {
+	pkgMTime := time.Date(2021, 5, 6, 7, 8, 9, 0, time.UTC)
+	treeMTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	for _, tt := range []struct {
+		name     string
+		mtime    time.Time
+		fileInfo *files.ContentFileInfo
+		want     time.Time
+	}{
+		{
+			name:  "package mtime",
+			mtime: pkgMTime,
+			want:  pkgMTime,
+		},
+		{
+			name:     "tree mtime wins",
+			mtime:    pkgMTime,
+			fileInfo: &files.ContentFileInfo{MTime: treeMTime},
+			want:     treeMTime,
+		},
+		{
+			name:  "no mtime at all keeps the mtime on disk",
+			mtime: time.Time{},
+			want:  time.Time{},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			configured := !tt.want.IsZero()
+			source := filepath.Join("testdata", "tree")
+			want := tt.want
+			if !configured {
+				source = sourceTreeWithMTime(t)
+				want = sourceMTime
+			}
+
+			results, err := files.PrepareForPackager(
+				files.Contents{
+					{
+						Source:      source,
+						Destination: "/usr/share/foo",
+						Type:        files.TypeTree,
+						FileInfo:    tt.fileInfo,
+					},
+				},
+				0,
+				"",
+				false,
+				tt.mtime,
+			)
+			require.NoError(t, err)
+			require.NotEmpty(t, results)
+
+			symlinks := 0
+			for _, f := range results {
+				if f.Type == files.TypeImplicitDir {
+					continue
+				}
+				if f.Type == files.TypeSymlink {
+					// A tree symlink has no timestamp of its own to read, so
+					// without a configured mtime it falls back to the current
+					// time. Only the configured cases can assert it.
+					if !configured {
+						continue
+					}
+					symlinks++
+				}
+				require.Truef(
+					t,
+					want.Equal(f.FileInfo.MTime),
+					"%s: want %s, got %s",
+					f.Destination,
+					want,
+					f.FileInfo.MTime,
+				)
+			}
+			if configured {
+				require.NotZero(t, symlinks, "the fixture should hold symlinks to assert")
+			}
+		})
+	}
+}
