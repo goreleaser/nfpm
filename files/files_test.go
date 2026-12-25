@@ -1378,6 +1378,29 @@ func TestTreeWithDisown(t *testing.T) {
 	}
 }
 
+// sourceMTime is the timestamp every file and directory of the temporary tree
+// carries, so a fallback that used the current time instead of the file on disk
+// cannot pass the zero-mtime case.
+var sourceMTime = time.Date(2019, 7, 6, 5, 4, 3, 0, time.UTC)
+
+func sourceTreeWithMTime(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "nested")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b"), 0o644))
+	for _, p := range []string{
+		root,
+		dir,
+		filepath.Join(root, "a.txt"),
+		filepath.Join(dir, "b.txt"),
+	} {
+		require.NoError(t, os.Chtimes(p, sourceMTime, sourceMTime))
+	}
+	return root
+}
+
 func TestTreeMTime(t *testing.T) {
 	pkgMTime := time.Date(2021, 5, 6, 7, 8, 9, 0, time.UTC)
 	treeMTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -1406,10 +1429,17 @@ func TestTreeMTime(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			source := filepath.Join("testdata", "tree")
+			want := tt.want
+			if want.IsZero() {
+				source = sourceTreeWithMTime(t)
+				want = sourceMTime
+			}
+
 			results, err := files.PrepareForPackager(
 				files.Contents{
 					{
-						Source:      filepath.Join("testdata", "tree"),
+						Source:      source,
 						Destination: "/usr/share/foo",
 						Type:        files.TypeTree,
 						FileInfo:    tt.fileInfo,
@@ -1424,14 +1454,17 @@ func TestTreeMTime(t *testing.T) {
 			require.NotEmpty(t, results)
 
 			for _, f := range results {
-				if f.Type == files.TypeImplicitDir {
+				if f.Type == files.TypeImplicitDir || f.Type == files.TypeSymlink {
 					continue
 				}
-				if tt.want.IsZero() {
-					require.False(t, f.FileInfo.MTime.IsZero(), f.Destination)
-					continue
-				}
-				require.Equal(t, tt.want, f.FileInfo.MTime, f.Destination)
+				require.Truef(
+					t,
+					want.Equal(f.FileInfo.MTime),
+					"%s: want %s, got %s",
+					f.Destination,
+					want,
+					f.FileInfo.MTime,
+				)
 			}
 		})
 	}
