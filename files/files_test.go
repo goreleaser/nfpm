@@ -1377,3 +1377,62 @@ func TestTreeWithDisown(t *testing.T) {
 		require.Equal(t, expect[file.Destination], file.Type, "invalid type for %s", file.Destination)
 	}
 }
+
+func TestTreeMTime(t *testing.T) {
+	pkgMTime := time.Date(2021, 5, 6, 7, 8, 9, 0, time.UTC)
+	treeMTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	for _, tt := range []struct {
+		name     string
+		mtime    time.Time
+		fileInfo *files.ContentFileInfo
+		want     time.Time
+	}{
+		{
+			name:  "package mtime",
+			mtime: pkgMTime,
+			want:  pkgMTime,
+		},
+		{
+			name:     "tree mtime wins",
+			mtime:    pkgMTime,
+			fileInfo: &files.ContentFileInfo{MTime: treeMTime},
+			want:     treeMTime,
+		},
+		{
+			name:  "no mtime at all keeps the mtime on disk",
+			mtime: time.Time{},
+			want:  time.Time{},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := files.PrepareForPackager(
+				files.Contents{
+					{
+						Source:      filepath.Join("testdata", "tree"),
+						Destination: "/usr/share/foo",
+						Type:        files.TypeTree,
+						FileInfo:    tt.fileInfo,
+					},
+				},
+				0,
+				"",
+				false,
+				tt.mtime,
+			)
+			require.NoError(t, err)
+			require.NotEmpty(t, results)
+
+			for _, f := range results {
+				if f.Type == files.TypeImplicitDir {
+					continue
+				}
+				if tt.want.IsZero() {
+					require.False(t, f.FileInfo.MTime.IsZero(), f.Destination)
+					continue
+				}
+				require.Equal(t, tt.want, f.FileInfo.MTime, f.Destination)
+			}
+		})
+	}
+}
