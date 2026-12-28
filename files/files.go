@@ -545,7 +545,7 @@ func addTree(
 			c.Type = TypeDir
 			c.Destination = NormalizeAbsoluteDirPath(destination)
 			c.FileInfo.Mode = info.Mode() &^ umask
-			c.FileInfo.MTime = info.ModTime()
+			c.FileInfo.MTime = treeMTime(tree, mtime, info)
 			if shouldDisown(c.Destination, tree.DisownSubtree) || ownedByFilesystem(c.Destination) {
 				c.Type = TypeImplicitDir
 			}
@@ -558,6 +558,7 @@ func addTree(
 			c.Type = TypeSymlink
 			c.Source = filepath.ToSlash(strings.TrimPrefix(linkDestination, filepath.VolumeName(linkDestination)))
 			c.Destination = NormalizeAbsoluteFilePath(destination)
+			c.FileInfo.MTime = treeMTime(tree, mtime, nil)
 		default:
 			info, err := d.Info()
 			if err != nil {
@@ -568,7 +569,7 @@ func addTree(
 			c.Source = path
 			c.Destination = NormalizeAbsoluteFilePath(destination)
 			c.FileInfo.Mode = info.Mode() &^ umask
-			c.FileInfo.MTime = info.ModTime()
+			c.FileInfo.MTime = treeMTime(tree, mtime, info)
 		}
 
 		if tree.FileInfo != nil && tree.FileInfo.Mode != 0 && c.Type != TypeSymlink {
@@ -583,6 +584,22 @@ func addTree(
 
 		return nil
 	})
+}
+
+// treeMTime picks the mtime for an entry of a tree content: an mtime set on the
+// tree itself wins, then the package mtime, which is documented to apply to the
+// package and its internal files, and only then the mtime on disk.
+func treeMTime(tree *Content, mtime time.Time, info fs.FileInfo) time.Time {
+	if tree.FileInfo != nil && !tree.FileInfo.MTime.IsZero() {
+		return tree.FileInfo.MTime
+	}
+	if !mtime.IsZero() {
+		return mtime
+	}
+	if info == nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 var ErrContentCollision = fmt.Errorf("content collision")
