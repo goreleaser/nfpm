@@ -477,6 +477,35 @@ func TestArchMtree(t *testing.T) {
 	require.Equal(t, correctMtree, string(mtree))
 }
 
+func TestArchMtreeEscapesPaths(t *testing.T) {
+	// libarchive splits .MTREE lines on spaces, so makepkg writes spaces and
+	// other special bytes as \ooo octal escapes.
+	for name, tt := range map[string]struct {
+		entry MtreeEntry
+		want  string
+	}{
+		"dir": {
+			entry: MtreeEntry{Destination: "opt/My App", Type: files.TypeDir, Mode: 0o755},
+			want:  "./opt/My\\040App time=0.0 mode=755 type=dir\n",
+		},
+		"file": {
+			entry: MtreeEntry{Destination: `opt/a #=\*?[é` + "\t\n\x7f", Type: files.TypeFile, Mode: 0o644},
+			want:  "./opt/a\\040\\043\\075\\134\\052\\077\\133\\303\\251\\011\\012\\177 time=0.0 mode=644 size=0 type=file md5digest= sha256digest=\n",
+		},
+		"symlink": {
+			entry: MtreeEntry{Destination: "opt/a link", LinkSource: "/opt/My App", Type: files.TypeSymlink, Mode: 0o777},
+			want:  "./opt/a\\040link time=0.0 mode=777 type=link link=/opt/My\\040App\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			_, err := tt.entry.WriteTo(&buf)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
 func TestGlob(t *testing.T) {
 	var pkg bytes.Buffer
 	require.NoError(t, Default.Package(nfpm.WithDefaults(&nfpm.Info{

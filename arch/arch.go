@@ -482,13 +482,29 @@ type MtreeEntry struct {
 	SHA256      []byte
 }
 
+// mtreeEscape encodes a path as libarchive's mtree writer does, which makepkg
+// uses: spaces, `#=\*?[` and bytes outside printable ASCII become \ooo octal
+// escapes. Without this, readers split a path with a space into keywords.
+func mtreeEscape(path string) string {
+	var b strings.Builder
+	for _, c := range []byte(path) {
+		if c <= ' ' || c > '~' || strings.IndexByte(`#=\*?[`, c) >= 0 {
+			fmt.Fprintf(&b, "\\%03o", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func (me *MtreeEntry) WriteTo(w io.Writer) (int64, error) {
+	destination := mtreeEscape(me.Destination)
 	switch me.Type {
 	case files.TypeDir, files.TypeImplicitDir:
 		n, err := fmt.Fprintf(
 			w,
 			"./%s time=%d.0 mode=%o type=dir\n",
-			me.Destination,
+			destination,
 			me.Time,
 			me.Mode,
 		)
@@ -497,17 +513,17 @@ func (me *MtreeEntry) WriteTo(w io.Writer) (int64, error) {
 		n, err := fmt.Fprintf(
 			w,
 			"./%s time=%d.0 mode=%o type=link link=%s\n",
-			me.Destination,
+			destination,
 			me.Time,
 			me.Mode,
-			me.LinkSource,
+			mtreeEscape(me.LinkSource),
 		)
 		return int64(n), err
 	default:
 		n, err := fmt.Fprintf(
 			w,
 			"./%s time=%d.0 mode=%o size=%d type=file md5digest=%x sha256digest=%x\n",
-			me.Destination,
+			destination,
 			me.Time,
 			me.Mode,
 			me.Size,
