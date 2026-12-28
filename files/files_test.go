@@ -351,6 +351,63 @@ func TestCollision(t *testing.T) {
 	})
 }
 
+func TestSymlinkAncestorCollision(t *testing.T) {
+	link := &files.Content{Source: "/usr/bin", Destination: "/opt/app/bin", Type: files.TypeSymlink}
+	child := &files.Content{Source: "files_test.go", Destination: "/opt/app/bin/nested/file"}
+	tree := &files.Content{Source: filepath.Join("testdata", "tree"), Destination: "/opt/app", Type: files.TypeTree}
+	treeChild := &files.Content{Source: "files_test.go", Destination: "/opt/app/symlinks/link1/file"}
+	usrLink := &files.Content{Source: "/usr", Destination: "/usr", Type: files.TypeSymlink}
+	emptyTree := &files.Content{Source: t.TempDir(), Destination: "/usr/bin", Type: files.TypeTree}
+
+	for _, tt := range []struct {
+		name     string
+		contents files.Contents
+		ancestor string
+	}{
+		{"explicit link first", files.Contents{link, child}, "/opt/app/bin"},
+		{"explicit child first", files.Contents{child, link}, "/opt/app/bin"},
+		{"tree link first", files.Contents{tree, treeChild}, "/opt/app/symlinks/link1"},
+		{"tree child first", files.Contents{treeChild, tree}, "/opt/app/symlinks/link1"},
+		{"directory descendant", files.Contents{link, {Destination: "/opt/app/bin/empty/", Type: files.TypeDir}}, "/opt/app/bin"},
+		{"normalized paths", files.Contents{link, {Source: "files_test.go", Destination: "/opt/app/other/../bin/file"}}, "/opt/app/bin"},
+		{"root link", files.Contents{{Source: "/usr", Destination: "/", Type: files.TypeSymlink}, {Source: "files_test.go", Destination: "/file"}}, "/"},
+		{"implicit tree directory after link", files.Contents{usrLink, emptyTree}, "/usr"},
+		{"implicit tree directory before link", files.Contents{emptyTree, usrLink}, "/usr"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := files.PrepareForPackager(tt.contents, 0, "", true, mtime)
+			require.ErrorIs(t, err, files.ErrContentCollision)
+			require.ErrorContains(t, err, tt.ancestor)
+		})
+	}
+
+	for _, tt := range []struct {
+		name     string
+		contents files.Contents
+	}{
+		{"standalone absolute link", files.Contents{link}},
+		{"standalone relative link", files.Contents{{Source: "../bin", Destination: "/opt/app/bin", Type: files.TypeSymlink}}},
+		{"sibling prefix", files.Contents{link, {Source: "files_test.go", Destination: "/opt/app/bin2/file"}}},
+		{"excluded packager", files.Contents{link, {Source: "files_test.go", Destination: "/opt/app/bin/file", Packager: "rpm"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := files.PrepareForPackager(tt.contents, 0, "deb", true, mtime)
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("standalone link with unclean destination", func(t *testing.T) {
+		contents, err := files.PrepareForPackager(files.Contents{
+			{Source: "../bin", Destination: "/opt/link/unused/..", Type: files.TypeSymlink},
+		}, 0, "deb", true, mtime)
+		require.NoError(t, err)
+		require.Len(t, contents, 2)
+		require.Equal(t, files.TypeSymlink, contents[1].Type)
+		require.Equal(t, "../bin", contents[1].Source)
+		require.Equal(t, "/opt/link", contents[1].Destination)
+	})
+}
+
 func TestDisableGlobbing(t *testing.T) {
 	testCases := []files.Content{
 		{

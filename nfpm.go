@@ -779,6 +779,10 @@ func Validate(info *Info) (err error) {
 	}
 
 	for packager := range packagers {
+		// SRPM packages the same contents as RPM, see rpm.contentPackager.
+		if packager == "srpm" {
+			packager = "rpm"
+		}
 		_, err := files.PrepareForPackager(
 			info.Contents,
 			info.Umask,
