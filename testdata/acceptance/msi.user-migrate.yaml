@@ -1,0 +1,51 @@
+# A per-user package built twice: by nFPM from before per-user components had
+# registry key paths, and by this tree. See build-msi-migration.ps1.
+name: NfpmMsiMigrate
+arch: ${MSI_ARCH}
+version: ${MSI_VERSION}
+maintainer: "Test Company"
+description: "A per-user MSI package"
+contents:
+  - src: ${MSI_PAYLOAD}
+    dst: /testapp.exe
+    expand: true
+  # a valid name that no longer fits Shortcut.Target once escaped
+  - src: ${MSI_PAYLOAD}
+    dst: "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe"
+    expand: true
+  # the same, with characters that take two UTF-16 units
+  - src: ${MSI_PAYLOAD}
+    dst: "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe"
+    expand: true
+  # more folders than two digits of RemoveFile rows can number
+  - src: ./dist/migrate-tree/
+    dst: /many
+    type: tree
+msi:
+  product_name: NfpmMsiMigrate
+  manufacturer: "Test Company"
+  install_dir: NfpmMsiMigrate
+  upgrade_code: "{6C0D3A1E-2F4B-4C8D-9E71-5A0B8D2C4F16}"
+  per_user: true
+  file_versions:
+    /testapp.exe: ""
+    "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe": ""
+    "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe": ""
+  shortcuts:
+    - name: "NfpmMigrate"
+      target: /testapp.exe
+    - name: "NfpmMigrateLong"
+      target: "/long/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[.exe"
+      directory: DesktopFolder
+    - name: "NfpmMigrateWide"
+      target: "/wide/[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.exe"
+      directory: DesktopFolder
+  registry:
+    - root: HKCU
+      key: 'Software\NfpmMsiMigrate'
+      name: Installed
+      value: "1"
+    - root: HKCR
+      key: .nfpmmigrate
+      name: Marker
+      value: "1"
