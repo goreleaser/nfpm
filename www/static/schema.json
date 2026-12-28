@@ -1263,6 +1263,16 @@
 						"$ref": "#/$defs/RPMRequires",
 						"title": "rpm-specific requires"
 					},
+					"supplements": {
+						"items": {
+							"type": "string",
+							"examples": [
+								"(foo and bar)"
+							]
+						},
+						"type": "array",
+						"title": "supplements directive"
+					},
 					"group": {
 						"type": "string",
 						"title": "package group",

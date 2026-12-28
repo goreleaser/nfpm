@@ -7,6 +7,7 @@ import (
 
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
+	"go.digitalxero.dev/rpm"
 )
 
 // generateSpec synthesizes a self-contained, rebuildable RPM spec from the
@@ -79,6 +80,13 @@ func generateSpec(info *nfpm.Info, sourceName string) (string, error) {
 	}
 	for _, dep := range info.Suggests {
 		writeField("Suggests", dep)
+	}
+	for _, dep := range info.RPM.Supplements {
+		rel, err := rpm.ParseRelation(dep)
+		if err != nil {
+			return "", fmt.Errorf("rpm.supplements: %w", err)
+		}
+		writeField("Supplements", rel.String())
 	}
 
 	writeField("Source0", sourceName)

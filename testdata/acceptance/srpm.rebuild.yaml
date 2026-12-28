@@ -45,3 +45,6 @@ rpm:
   group: "Application/Misc"
   summary: "foo summary"
   script_requires: true
+  supplements:
+  - (bash and coreutils)
+  - zsh>=5.0

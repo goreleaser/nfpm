@@ -233,6 +233,7 @@ func (c *Config) expandEnvVars() {
 		c.Overrides[or].Provides = c.expandEnvVarsStringSlice(c.Overrides[or].Provides)
 		c.Overrides[or].Suggests = c.expandEnvVarsStringSlice(c.Overrides[or].Suggests)
 		c.Overrides[or].RPM.Requires.Post = c.expandEnvVarsStringSlice(c.Overrides[or].RPM.Requires.Post)
+		c.Overrides[or].RPM.Supplements = c.expandEnvVarsStringSlice(c.Overrides[or].RPM.Supplements)
 		c.Overrides[or].Contents = c.expandEnvVarsContents(c.Overrides[or].Contents)
 	}
 	c.Conflicts = c.expandEnvVarsStringSlice(c.Conflicts)
@@ -242,6 +243,7 @@ func (c *Config) expandEnvVars() {
 	c.Provides = c.expandEnvVarsStringSlice(c.Provides)
 	c.Suggests = c.expandEnvVarsStringSlice(c.Suggests)
 	c.RPM.Requires.Post = c.expandEnvVarsStringSlice(c.RPM.Requires.Post)
+	c.RPM.Supplements = c.expandEnvVarsStringSlice(c.RPM.Supplements)
 	c.Contents = c.expandEnvVarsContents(c.Contents)
 
 	// Basic metadata fields
@@ -469,6 +471,7 @@ type RPM struct {
 	BuildHost      string       `yaml:"buildhost,omitempty" json:"buildhost,omitempty" jsonschema:"title=host name of the build environment, default=os.Hostname()"`
 	Scripts        RPMScripts   `yaml:"scripts,omitempty" json:"scripts,omitempty" jsonschema:"title=rpm-specific scripts"`
 	Requires       RPMRequires  `yaml:"requires,omitempty" json:"requires,omitempty" jsonschema:"title=rpm-specific requires"`
+	Supplements    []string     `yaml:"supplements,omitempty" json:"supplements,omitempty" jsonschema:"title=supplements directive,example=(foo and bar)"`
 	Group          string       `yaml:"group,omitempty" json:"group,omitempty" jsonschema:"title=package group,example=Unspecified"`
 	Summary        string       `yaml:"summary,omitempty" json:"summary,omitempty" jsonschema:"title=package summary"`
 	Compression    string       `yaml:"compression,omitempty" json:"compression,omitempty" jsonschema:"title=compression algorithm to be used,enum=gzip,enum=lzma,enum=xz,enum=zstd,default=gzip:-1"`
