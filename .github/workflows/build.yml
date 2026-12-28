@@ -256,11 +256,13 @@ jobs:
         run: dotnet tool install wix --version 5.0.2 --tool-path ./dist/wix --allow-roll-forward
       - name: Validate advertised shortcut icons with native ICE50
         run: ./dist/wix/wix.exe msi validate ./dist/foo.msi -ice ICE50
+      # ICE30 stops with internal error 23 on any non-ASCII file name, as it
+      # does for packages built before the names of this fixture were added.
       - name: Validate the per-user packages with the native ICEs
         shell: pwsh
         run: |
           foreach ($arch in @('amd64', '386', 'arm64')) {
-              ./dist/wix/wix.exe msi validate "./dist/migrate-new-$arch.msi"
+              ./dist/wix/wix.exe msi validate "./dist/migrate-new-$arch.msi" -sice ICE30
               if ($LASTEXITCODE -ne 0) { throw "Validating the $arch package failed" }
           }
       - name: Install, upgrade, downgrade, verify and remove the MSI packages
