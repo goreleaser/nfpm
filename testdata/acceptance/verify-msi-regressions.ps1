@@ -94,3 +94,58 @@ foreach ($explicitNewTarget in @($false, $true)) {
         throw 'Location fixture was not completely removed'
     }
 }
+
+# Environment variables: written on install and repair, replaced by a major
+# upgrade and removed on uninstall, leaving what was there before.
+function Get-Entries([string]$name) {
+    $value = [Environment]::GetEnvironmentVariable($name, 'Machine')
+    # Windows Installer may drop a trailing separator: compare the entries
+    return (@("$value" -split ';' | Where-Object { $_ }) -join ';')
+}
+
+function Assert-Environment([string]$set) {
+    $folder = (Join-Path $env:ProgramFiles 'NfpmMsiEnvironment') + '\'
+    $expected = @{
+        Path = "$originalPath;$folder"
+        NFPM_MSI_SET = $set
+        NFPM_MSI_APPEND = 'kept;added'
+        NFPM_MSI_PREPEND = 'added;kept'
+    }
+    foreach ($name in $expected.Keys) {
+        $actual = Get-Entries $name
+        if ($actual -ne $expected[$name]) { throw "$name is '$actual', expected '$($expected[$name])'" }
+    }
+}
+
+$originalPath = Get-Entries 'Path'
+foreach ($name in @('NFPM_MSI_APPEND', 'NFPM_MSI_PREPEND')) {
+    [Environment]::SetEnvironmentVariable($name, 'kept', 'Machine')
+}
+$cleanup = 'environment-old'
+try {
+    $code = Invoke-Installer 'environment-old' '/i' './dist/environment-install.log'
+    if ($code -ne 0) { throw "Installing environment-old returned $code" }
+    Assert-Environment 'old'
+
+    [Environment]::SetEnvironmentVariable('NFPM_MSI_SET', $null, 'Machine')
+    $code = Invoke-Installer 'environment-old' '/fa' './dist/environment-repair.log'
+    if ($code -ne 0) { throw "Repairing environment-old returned $code" }
+    Assert-Environment 'old'
+
+    $code = Invoke-Installer 'environment-new' '/i' './dist/environment-upgrade.log'
+    if ($code -ne 0) { throw "Installing environment-new returned $code" }
+    $cleanup = 'environment-new'
+    Assert-Environment 'new'
+} finally {
+    $code = Invoke-Installer $cleanup '/x' './dist/environment-remove.log'
+    if ($code -ne 0) { throw "Removing $cleanup returned $code" }
+}
+$expected = @{ Path = $originalPath; NFPM_MSI_SET = ''; NFPM_MSI_APPEND = 'kept'; NFPM_MSI_PREPEND = 'kept' }
+foreach ($name in $expected.Keys) {
+    $actual = Get-Entries $name
+    if ($actual -ne $expected[$name]) { throw "After uninstall $name is '$actual', expected '$($expected[$name])'" }
+}
+foreach ($name in @('NFPM_MSI_APPEND', 'NFPM_MSI_PREPEND')) {
+    [Environment]::SetEnvironmentVariable($name, $null, 'Machine')
+}
+Write-Host 'ENVIRONMENT_INSTALL_REPAIR_UPGRADE_REMOVE_OK'

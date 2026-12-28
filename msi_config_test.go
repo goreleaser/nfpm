@@ -41,6 +41,10 @@ overrides:
           executable: /app.exe
           account: "$ACCOUNT"
           arguments: "$ARGUMENTS"
+      environment:
+        - name: "$VARIABLE"
+          value: "[INSTALLFOLDER]$FOLDER"
+          mode: "$MODE"
       registry:
         - root: HKCU
           key: Software\app
@@ -52,7 +56,7 @@ overrides:
 		return map[string]string{
 			"VERSION": "2.3.4", "NAME": "Example", "VENDOR": "Company", "FOLDER": "ExampleApp",
 			"PROPERTY": "expanded", "ARGUMENTS": "--flag", "ACCOUNT": "LocalSystem", "VALUE": "registry data",
-			"PFX": "cert.pfx", "TIMESTAMP": "https://timestamp.example.com", "NFPM_MSI_PASSPHRASE": "secret",
+			"VARIABLE": "APP_HOME", "MODE": "append", "PFX": "cert.pfx", "TIMESTAMP": "https://timestamp.example.com", "NFPM_MSI_PASSPHRASE": "secret",
 		}[key]
 	})
 	require.NoError(t, err)
@@ -67,6 +71,7 @@ overrides:
 	assert.Equal(t, "--flag", info.MSI.Shortcuts[0].Arguments)
 	assert.Equal(t, "LocalSystem", info.MSI.Services[0].Account)
 	assert.Equal(t, "--flag", info.MSI.Services[0].Arguments)
+	assert.Equal(t, []nfpm.MSIEnvironment{{Name: "APP_HOME", Value: "[INSTALLFOLDER]ExampleApp", Mode: "append"}}, info.MSI.Environment)
 	assert.Equal(t, "registry data", info.MSI.Registry[0].Value)
 	assert.Equal(t, "cert.pfx", info.MSI.Signature.PFXFile)
 	assert.Equal(t, "https://timestamp.example.com", info.MSI.Signature.TimestampURL)

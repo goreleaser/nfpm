@@ -773,6 +773,13 @@
 						"type": "array",
 						"title": "registry entries to create"
 					},
+					"environment": {
+						"items": {
+							"$ref": "#/$defs/MSIEnvironment"
+						},
+						"type": "array",
+						"title": "environment variables to set"
+					},
 					"signature": {
 						"$ref": "#/$defs/MSISignature",
 						"title": "msi signature"
@@ -780,6 +787,36 @@
 				},
 				"additionalProperties": false,
 				"type": "object"
+			},
+			"MSIEnvironment": {
+				"properties": {
+					"name": {
+						"type": "string",
+						"title": "variable name",
+						"examples": [
+							"PATH"
+						]
+					},
+					"value": {
+						"type": "string",
+						"title": "variable value",
+						"examples": [
+							"[INSTALLFOLDER]"
+						]
+					},
+					"mode": {
+						"type": "string",
+						"pattern": "^([sS][eE][tT]|[aA][pP][pP][eE][nN][dD]|[pP][rR][eE][pP][eE][nN][dD])$",
+						"title": "how the value is applied",
+						"default": "set"
+					}
+				},
+				"additionalProperties": false,
+				"type": "object",
+				"required": [
+					"name",
+					"value"
+				]
 			},
 			"MSIRegistry": {
 				"properties": {
