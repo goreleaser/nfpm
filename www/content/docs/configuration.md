@@ -850,6 +850,11 @@ msi:
   # between per-user and per-machine contexts, even with the same UpgradeCode.
   # Changing context requires an explicit uninstall or a separate migration;
   # downgrade/equal-version detection also applies only within that context.
+  # As Windows Installer requires for the user profile, each installed file gets
+  # a package-owned value under HKCU as its component key path (so a missing
+  # file is restored by an explicit repair, not detected automatically), and the
+  # folders the package creates are removed on uninstall when empty. HKCR values
+  # are written under HKCU\Software\Classes.
   per_user: false
 
   # Arbitrary MSI Property rows. Setting ARPCOMMENTS or ARPURLINFOABOUT here
@@ -889,7 +894,8 @@ msi:
     # When false, a different release with an equal numeric version is rejected.
     allow_same_version: false
 
-  # Advertised shortcuts. The target must match one of the contents
+  # Shortcuts, advertised for per-machine installs and pointing directly at the
+  # file for per-user ones. The target must match one of the contents
   # destinations (Windows paths are compared without case sensitivity).
   shortcuts:
     - name: "My Application"

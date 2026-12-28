@@ -345,6 +345,8 @@ func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info) map[string]bool
 type placement struct {
 	componentID string
 	rootID      string
+	// target is the installed file as a formatted path.
+	target string
 }
 
 // reservedProperties are the Property rows nfpm derives from its own fields;
@@ -662,8 +664,19 @@ func addContents(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids 
 			file.WithVersion(version)
 		}
 		comp.AssociateToFeature(mainFeature)
+		if info.MSI.PerUser {
+			addUserKeyPath(comp, info, upgradeCode, compID)
+		}
 
-		placed[destinationKey(dest)] = placement{componentID: compID, rootID: rootID}
+		placed[destinationKey(dest)] = placement{
+			componentID: compID,
+			rootID:      rootID,
+			target:      "[" + parentID + "]" + escapeFormatted(fileName),
+		}
+	}
+
+	if info.MSI.PerUser {
+		removeUserFolders(b, directoryIDs)
 	}
 
 	return placed, nil
@@ -676,10 +689,15 @@ func addShortcuts(b msi.PackageBuilder, info *nfpm.Info, placed map[string]place
 		if !ok {
 			return fmt.Errorf("shortcut %q target %q was not installed", s.Name, s.Target)
 		}
-		sc := b.Directory(p.rootID).Component(p.componentID).
-			Shortcut(s.Name, "").
-			Advertised(mainFeature).
-			InDirectory(s.Directory)
+		component := b.Directory(p.rootID).Component(p.componentID)
+		var sc msi.ShortcutBuilder
+		if info.MSI.PerUser {
+			// An advertised shortcut needs a file key path.
+			sc = component.Shortcut(s.Name, p.target)
+		} else {
+			sc = component.Shortcut(s.Name, "").Advertised(mainFeature)
+		}
+		sc = sc.InDirectory(s.Directory)
 		if s.Description != "" {
 			sc = sc.Description(s.Description)
 		}
@@ -774,10 +792,21 @@ func addRegistry(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids 
 		comp := b.Directory(installFolder).Component(compID).
 			WithGUID(deriveGUID("registry|" + upgradeCode + "|" + info.Arch + "|" + identity)).
 			WithAttributes(attrs)
-		comp.RegistryKey(registryRoots[root], r.Key).
+		keyRoot, key := root, r.Key
+		if info.MSI.PerUser && root == "HKCR" {
+			// Where a per-user install writes HKCR, stated explicitly so the
+			// component is wholly under HKCU (ICE38, ICE57).
+			keyRoot, key = "HKCU", `Software\Classes\`+r.Key
+		}
+		comp.RegistryKey(registryRoots[keyRoot], key).
 			Value(r.Name, r.Value).
 			AsKeyPath()
 		comp.AssociateToFeature(mainFeature)
+		// A per-user key path must be under HKCU (or HKMU, which is HKCU
+		// for a per-user install).
+		if info.MSI.PerUser && keyRoot != "HKCU" && keyRoot != "HKMU" {
+			addUserKeyPath(comp, info, upgradeCode, compID)
+		}
 	}
 	return nil
 }
