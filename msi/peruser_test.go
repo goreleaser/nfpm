@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -84,7 +85,12 @@ func TestPerUserRemovesFolders(t *testing.T) {
 // Shortcut.Target holds 255 characters: a name that does not fit, once escaped,
 // is read from a property.
 func TestPerUserShortcutLongTarget(t *testing.T) {
-	for _, name := range []string{strings.Repeat("[", 65) + ".exe", strings.Repeat("a", 245) + ".exe"} {
+	for _, name := range []string{
+		strings.Repeat("[", 65) + ".exe",
+		strings.Repeat("a", 245) + ".exe",
+		// characters outside the basic plane take two UTF-16 units
+		strings.Repeat("[", 45) + strings.Repeat("\U0001F600", 30) + ".exe",
+	} {
 		info := perUserInfo()
 		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/" + name}}
 		info.MSI.Shortcuts = []nfpm.MSIShortcut{{Name: "App", Target: "/" + name, Directory: "DesktopFolder"}}
@@ -92,7 +98,7 @@ func TestPerUserShortcutLongTarget(t *testing.T) {
 		shortcuts := tableRows(t, db, "Shortcut")
 		require.Len(t, shortcuts, 1)
 		target, _ := shortcuts[0]["Target"].(string)
-		assert.LessOrEqual(t, len(target), 255)
+		assert.LessOrEqual(t, len(utf16.Encode([]rune(target))), 255)
 		match := regexp.MustCompile(`^\[INSTALLFOLDER\]\[(\w+)\]$`).FindStringSubmatch(target)
 		require.NotNil(t, match, target)
 		assert.Equal(t, name, property(t, db, match[1]))

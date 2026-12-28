@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/goreleaser/nfpm/v2"
 	"go.digitalxero.dev/go-msi"
@@ -48,7 +48,8 @@ func removeUserFolders(b msi.PackageBuilder, directories map[string]string) {
 func shortcutTarget(b msi.PackageBuilder, p placement, ids *idTable) (string, error) {
 	directory := "[" + p.directoryID + "]"
 	target := directory + escapeFormatted(p.fileName)
-	if utf8.RuneCountInString(target) <= maxShortcutTarget {
+	// Windows counts the width in UTF-16 units
+	if len(utf16.Encode([]rune(target))) <= maxShortcutTarget {
 		return target, nil
 	}
 	property, err := ids.id("sct", p.componentID)
