@@ -54,14 +54,15 @@ function Get-OwnedValues([string]$package) {
     $query = 'SELECT `Registry`.`Root`, `Registry`.`Key`, `Registry`.`Name`, `Registry`.`Component_`, `Component`.`Attributes` ' +
         'FROM `Registry`, `Component` WHERE `Registry`.`Component_` = `Component`.`Component`'
     $view = $database.OpenView($query)
-    $view.Execute()
+    # these calls emit $null, which must not become values
+    $null = $view.Execute()
     while ($record = $view.Fetch()) {
         if ($record.StringData(1) -notin @('1', '-1')) { throw "Registry value outside HKCU: $($record.StringData(2))" }
         $bits = 'Registry32'
         if ([int]$record.StringData(5) -band 0x100) { $bits = 'Registry64' }
         [pscustomobject]@{ Key = $record.StringData(2); Name = $record.StringData(3); Component = $record.StringData(4); View = $bits }
     }
-    $view.Close()
+    $null = $view.Close()
 }
 
 function Test-Value($value) {
