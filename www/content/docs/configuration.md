@@ -855,6 +855,10 @@ msi:
   # file is restored by an explicit repair, not detected automatically), and the
   # folders the package creates are removed on uninstall when empty. HKCR values
   # are written under HKCU\Software\Classes.
+  # Packages from older nFPM releases are replaced by a major upgrade, which
+  # removes them before installing: release a new version (or a new ProductCode).
+  # Patches, minor upgrades and rebuilds that keep the ProductCode cannot move a
+  # component to its new key path and are not supported.
   per_user: false
 
   # Arbitrary MSI Property rows. Setting ARPCOMMENTS or ARPURLINFOABOUT here

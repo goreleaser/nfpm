@@ -1,6 +1,8 @@
 package msi_test
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -51,32 +53,49 @@ func TestPerUserClassesRoot(t *testing.T) {
 	assert.Equal(t, int16(1), row["Root"], "HKCU")
 }
 
-// ICE64: every folder created in the user profile is removed on uninstall,
-// children before their parents.
+// ICE64: every folder created in the user profile is removed, if empty, with the
+// component that every package has. Their removal order is Windows Installer's
+// business: testdata/acceptance verifies it on Windows.
 func TestPerUserRemovesFolders(t *testing.T) {
-	db := buildDB(t, perUserInfo())
-	parents := map[any]any{}
-	for _, d := range tableRows(t, db, "Directory") {
-		parents[d["Directory"]] = d["Directory_Parent"]
+	info := perUserInfo()
+	for i := range 110 {
+		info.Contents = append(info.Contents, &files.Content{
+			Source: "../testdata/whatever.conf", Destination: fmt.Sprintf("/many/d%03d/sub/a.conf", i),
+		})
 	}
-	removed := map[any]string{}
+	db := buildDB(t, info)
+	removed := map[any]bool{}
 	for _, r := range tableRows(t, db, "RemoveFile") {
 		assert.Nil(t, r["FileName"])
-		removed[r["DirProperty"]], _ = r["FileKey"].(string)
+		assert.Equal(t, int16(2), r["InstallMode"], "on removal of the component")
+		assert.Equal(t, "NfpmInstallLocation", r["Component_"])
+		removed[r["DirProperty"]] = true
 	}
 	standard := map[any]bool{
 		"TARGETDIR": true, "LocalAppDataFolder": true, "AppDataFolder": true,
 		"ProgramMenuFolder": true, "DesktopFolder": true,
 	}
-	for directory, parent := range parents {
-		if standard[directory] {
-			assert.NotContains(t, removed, directory)
-			continue
-		}
-		require.Contains(t, removed, directory)
-		if !standard[parent] {
-			assert.Less(t, removed[directory], removed[parent], "%s before %s", directory, parent)
-		}
+	for _, d := range tableRows(t, db, "Directory") {
+		directory := d["Directory"]
+		assert.Equal(t, !standard[directory], removed[directory], "%s", directory)
+	}
+}
+
+// Shortcut.Target holds 255 characters: a name that does not fit, once escaped,
+// is read from a property.
+func TestPerUserShortcutLongTarget(t *testing.T) {
+	for _, name := range []string{strings.Repeat("[", 65) + ".exe", strings.Repeat("a", 245) + ".exe"} {
+		info := perUserInfo()
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/" + name}}
+		info.MSI.Shortcuts = []nfpm.MSIShortcut{{Name: "App", Target: "/" + name, Directory: "DesktopFolder"}}
+		db := buildDB(t, info)
+		shortcuts := tableRows(t, db, "Shortcut")
+		require.Len(t, shortcuts, 1)
+		target, _ := shortcuts[0]["Target"].(string)
+		assert.LessOrEqual(t, len(target), 255)
+		match := regexp.MustCompile(`^\[INSTALLFOLDER\]\[(\w+)\]$`).FindStringSubmatch(target)
+		require.NotNil(t, match, target)
+		assert.Equal(t, name, property(t, db, match[1]))
 	}
 }
 

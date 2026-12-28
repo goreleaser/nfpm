@@ -5,10 +5,13 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/goreleaser/nfpm/v2"
 	"go.digitalxero.dev/go-msi"
 )
+
+const maxShortcutTarget = 255
 
 // addUserKeyPath gives a component of a per-user package a registry value
 // under HKCU as its key path, as Windows Installer requires for resources in
@@ -37,6 +40,23 @@ func removeUserFolders(b msi.PackageBuilder, directories map[string]string) {
 	}
 	component.WithRemoveFolder(installFolder)
 	component.WithRemoveFolder(perUserProgramsFolder)
+}
+
+// shortcutTarget returns the formatted path of an installed file for a shortcut
+// that is not advertised. Escaping can make a valid name exceed the width of
+// Shortcut.Target: such a name is read from a private property instead.
+func shortcutTarget(b msi.PackageBuilder, p placement, ids *idTable) (string, error) {
+	directory := "[" + p.directoryID + "]"
+	target := directory + escapeFormatted(p.fileName)
+	if utf8.RuneCountInString(target) <= maxShortcutTarget {
+		return target, nil
+	}
+	property, err := ids.id("sct", p.componentID)
+	if err != nil {
+		return "", err
+	}
+	b.WithProperty(property, p.fileName)
+	return directory + "[" + property + "]", nil
 }
 
 // escapeFormatted keeps the square brackets of a name literal in a formatted
