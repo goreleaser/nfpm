@@ -8,20 +8,20 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/ProtonMail/gopenpgp/v2 v2.10.0
-	github.com/anchore/ar v0.0.0-20261211142333-3987d8d4c456
+	github.com/anchore/ar v0.1.0
 	github.com/caarlos0/go-version v0.2.2
 	github.com/charmbracelet/fang v1.0.1
 	github.com/goreleaser/chglog v0.7.6
 	github.com/goreleaser/fileglob v1.4.1
 	github.com/invopop/jsonschema v0.14.0
-	github.com/klauspost/compress v1.20.5
-	github.com/klauspost/pgzip v1.3.0
+	github.com/klauspost/compress v1.21.0
+	github.com/klauspost/pgzip v1.3.1
 	github.com/sassoftware/go-rpmutils v0.5.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/ulikunitz/xz v0.5.18
-	go.digitalxero.dev/go-msi v0.6.1
-	go.digitalxero.dev/go-msix v1.0.1
+	go.digitalxero.dev/go-msi v0.8.0
+	go.digitalxero.dev/go-msix v1.1.0
 	go.digitalxero.dev/rpm v0.3.4
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.51.0
