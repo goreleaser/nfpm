@@ -82,12 +82,42 @@ func (ArchLinux) ConventionalFileName(info *nfpm.Info) string {
 	name := fmt.Sprintf(
 		"%s-%s-%d-%s.pkg.tar.zst",
 		info.Name,
-		info.Version+strings.ReplaceAll(info.Prerelease, "-", "_"),
+		info.Version+archPrerelease(info),
 		pkgrel,
 		info.Arch,
 	)
 
 	return validPkgName(name)
+}
+
+// archPrerelease returns the prerelease as it follows the version in the file
+// name and in pkgver. Pacman ranks a version followed by letters below the same
+// version without them (1.2.0rc1 < 1.2.0), but one followed by a number above
+// it (1.2.01 > 1.2.0). A prerelease that does not start with a letter therefore
+// gets an "A" in front, which also ranks it below every named one, as SemVer
+// does. One that starts with only "A"s gets one more, so the two never compare
+// equal.
+//
+// Nothing can be added to a version that ends in a letter that ranks it below
+// that version, so there the prerelease stays as it is.
+func archPrerelease(info *nfpm.Info) string {
+	prerelease := strings.ReplaceAll(info.Prerelease, "-", "_")
+	if prerelease == "" || endsInLetter(info.Version) {
+		return prerelease
+	}
+	rest := strings.TrimLeft(prerelease, "A")
+	if rest == "" || !isASCIILetter(rest[0]) {
+		return "A" + prerelease
+	}
+	return prerelease
+}
+
+func endsInLetter(s string) bool {
+	return s != "" && isASCIILetter(s[len(s)-1])
+}
+
+func isASCIILetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // validPkgName removes any invalid characters from a string
@@ -314,15 +344,19 @@ func createPkginfo(info *nfpm.Info, tw *tar.Writer, totalSize int64) (*MtreeEntr
 		pkgrel = 1
 	}
 
-	pkgver := fmt.Sprintf("%s-%d", info.Version, pkgrel)
+	version := info.Version + archPrerelease(info)
+	pkgver := fmt.Sprintf("%s-%d", version, pkgrel)
+	if endsInLetter(info.Version) {
+		// with the prerelease it would rank above the final release
+		pkgver = fmt.Sprintf("%s-%d", info.Version, pkgrel)
+	}
 	if info.Epoch != "" {
 		epoch, err := strconv.ParseUint(info.Epoch, 10, 64)
 		if err == nil {
 			pkgver = fmt.Sprintf(
-				"%d:%s%s-%d",
+				"%d:%s-%d",
 				epoch,
-				info.Version,
-				strings.ReplaceAll(info.Prerelease, "-", "_"),
+				version,
 				pkgrel,
 			)
 		}
