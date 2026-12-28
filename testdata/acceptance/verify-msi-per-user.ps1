@@ -20,6 +20,7 @@ try {
     New-ItemProperty $policyPath -Name DisableMSI -PropertyType DWord -Value 0 -Force | Out-Null
     $policyChanged = $true
     New-Item -ItemType Directory $fixture | Out-Null
+    Copy-Item './dist/migrate-*.msi', "$PSScriptRoot\verify-msi-user-migration.ps1" $fixture
     Copy-Item './dist/foo-user-*.msi', './dist/testapp.exe', "$PSScriptRoot\verify-msi-user.ps1", "$PSScriptRoot\user-cases.json" $fixture
     $password = ConvertTo-SecureString ('Nfpm!9a' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
     New-LocalUser -Name $userName -Password $password -AccountNeverExpires | Out-Null
@@ -35,6 +36,7 @@ try {
     if ($process.ExitCode -ne 0) { throw "Standard-user verification failed: $($process.ExitCode)" }
     $proof = Get-Content (Join-Path $fixture 'user-proof.log') -Raw
     if (($proof | Select-String 'STANDARD_USER_UNICODE_INSTALL_REMOVE_OK' -AllMatches).Matches.Count -ne 3) { throw 'Expected three standard-user Unicode cases' }
+    if (($proof | Select-String 'STANDARD_USER_MIGRATION_OK' -AllMatches).Matches.Count -ne 2) { throw 'Expected x64 and x86 migrations' }
     Write-Host $proof
 } finally {
     if (Test-Path $fixture) { Copy-Item "$fixture\*.log" './dist/' -ErrorAction Continue }

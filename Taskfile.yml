@@ -83,6 +83,7 @@ tasks:
       - go run ./cmd/nfpm/... pkg -f ./testdata/acceptance/msi.user-japanese.yaml -p msi -t ./dist/foo-user-japanese.msi
       - go run ./cmd/nfpm/... pkg -f ./testdata/acceptance/msi.user-cyrillic.yaml -p msi -t ./dist/foo-user-cyrillic.msi
       - go run ./testdata/acceptance/msi-regressions/
+      - pwsh -ExecutionPolicy Bypass -File testdata/acceptance/build-msi-migration.ps1
 
   acceptance:windows:install:msi:
     desc: Install, upgrade, downgrade and remove MSI packages on Windows, and prove a failing script rolls back
