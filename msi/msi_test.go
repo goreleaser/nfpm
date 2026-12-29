@@ -550,20 +550,17 @@ func TestInstallFolder(t *testing.T) {
 		require.Equal(t, []string{"My Application", "My Company", "Programs", "."}, chain(t, db))
 	})
 
-	// removedFolders returns the long names of the folders removed on
-	// uninstall, in table order.
-	removedFolders := func(t *testing.T, db gomsi.Database) []string {
+	// removedFolders returns the long names of the folders each component
+	// removes on uninstall, in table order.
+	removedFolders := func(t *testing.T, db gomsi.Database) map[string][]string {
 		t.Helper()
-		if !hasTable(db, "RemoveFile") {
-			return nil
-		}
-		var names []string
+		names := map[string][]string{}
 		for _, r := range tableRows(t, db, "RemoveFile") {
 			require.Nil(t, r["FileName"], "only the folder itself is removed")
 			require.Equal(t, int16(2), r["InstallMode"], "folders are removed on uninstall only")
-			require.Equal(t, "NfpmInstallLocation", r["Component_"])
+			component := r["Component_"].(string)
 			_, name := parentOf(t, db, r["DirProperty"].(string))
-			names = append(names, name)
+			names[component] = append(names[component], name)
 		}
 		return names
 	}
@@ -577,10 +574,43 @@ func TestInstallFolder(t *testing.T) {
 			{Source: "../testdata/whatever.conf", Destination: "/etc/app/app.conf"},
 			{Source: "../testdata/whatever.conf", Destination: "/AppData/Roaming/Other/app.conf"},
 		}
-		require.Equal(t,
-			[]string{"app", "etc", "My Application", "Tools", "My Company"},
-			removedFolders(t, buildDB(t, info)),
-			"every folder of the install path goes, children before their parents")
+		db := buildDB(t, info)
+		require.Equal(t, map[string][]string{
+			"NfpmInstallLocation": {"app", "etc", "My Application"},
+			"NfpmInstallParents":  {"Tools", "My Company", "Programs"},
+		}, removedFolders(t, db), "every folder of the install path goes, children before their parents")
+
+		// A redirected INSTALLFOLDER leaves its parents at their default paths,
+		// so their component is only installed below them.
+		components := tableRows(t, db, "Component")
+		require.Nil(t, rowWhere(t, components, "Component", "NfpmInstallLocation")["Condition"])
+		parents := rowWhere(t, components, "Component", "NfpmInstallParents")
+		require.Equal(t, "NOT INSTALLFOLDER OR INSTALLFOLDER ~<< NfpmInstallParent", parents["Condition"])
+		require.Equal(t, attrRegistryKeyPath, parents["Attributes"])
+		marker := rowWhere(t, tableRows(t, db, "Registry"), "Registry", parents["KeyPath"])
+		require.Equal(t, int16(1), marker["Root"], "a component in the user profile needs an HKCU key path")
+		require.NotEqual(t, rowWhere(t, components, "Component", "NfpmInstallLocation")["ComponentId"], parents["ComponentId"])
+
+		ca := rowWhere(t, tableRows(t, db, "CustomAction"), "Action", "NfpmSetInstallParent")
+		require.Equal(t, int16(51), ca["Type"])
+		require.Equal(t, "NfpmInstallParent", ca["Source"])
+		require.Equal(t, `[LocalAppDataFolder]Programs\My Company\Tools\`, ca["Target"])
+		for _, table := range []string{"InstallExecuteSequence", "InstallUISequence"} {
+			rows := tableRows(t, db, table)
+			set := rowWhere(t, rows, "Action", "NfpmSetInstallParent")
+			require.Nil(t, set["Condition"])
+			require.Less(t, set["Sequence"].(int16), rowWhere(t, rows, "Action", "CostInitialize")["Sequence"].(int16))
+		}
+	})
+
+	t.Run("nested per user parent with brackets", func(t *testing.T) {
+		info := exampleInfo()
+		info.MSI.PerUser = true
+		info.MSI.InstallDir = `My [Company]\My Application`
+		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+		ca := rowWhere(t, tableRows(t, buildDB(t, info), "CustomAction"), "Action", "NfpmSetInstallParent")
+		require.Equal(t, `[LocalAppDataFolder]Programs\My [\[]Company[\]]\`, ca["Target"],
+			"brackets in a folder name are not a property reference")
 	})
 
 	for _, tc := range []struct {
@@ -595,7 +625,14 @@ func TestInstallFolder(t *testing.T) {
 			info.MSI.PerUser = tc.perUser
 			info.MSI.InstallDir = tc.installDir
 			info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/etc/app.exe"}}
-			require.Empty(t, removedFolders(t, buildDB(t, info)))
+			db := buildDB(t, info)
+			require.False(t, hasTable(db, "RemoveFile"))
+			for _, r := range tableRows(t, db, "Component") {
+				require.NotEqual(t, "NfpmInstallParents", r["Component"])
+			}
+			for _, r := range tableRows(t, db, "CustomAction") {
+				require.NotEqual(t, "NfpmSetInstallParent", r["Action"])
+			}
 		})
 	}
 

@@ -46,18 +46,45 @@ func generate() error {
 				},
 			},
 		})
-		f, err := os.Create(filepath.Join("dist", fixture.file+".msi"))
-		if err != nil {
+		if err := write(fixture.file, info); err != nil {
 			return err
 		}
-		err = msi.Default.Package(info, f)
-		closeErr := f.Close()
-		if err != nil {
-			return fmt.Errorf("%s: %w", fixture.file, err)
-		}
-		if closeErr != nil {
-			return closeErr
+	}
+
+	// Installed as a standard user by verify-msi-nested.ps1.
+	for file, version := range map[string]string{
+		"foo-user-nested":     "1.0.0",
+		"foo-user-nested-new": "2.0.0",
+	} {
+		info := nfpm.WithDefaults(&nfpm.Info{
+			Name: "NfpmMsiNested", Version: version, Arch: "amd64", Vendor: "nFPM",
+			Overridables: nfpm.Overridables{
+				Contents: files.Contents{
+					{Source: filepath.Join("dist", "testapp.exe"), Destination: "/app.exe"},
+					{Source: filepath.Join("dist", "testapp.exe"), Destination: "/tools/bin/app.exe"},
+				},
+				MSI: nfpm.MSI{
+					PerUser: true, InstallDir: `NfpmMsiVendor\Suite\NfpmMsiNested`,
+					FileVersions: map[string]string{"/app.exe": "", "/tools/bin/app.exe": ""},
+				},
+			},
+		})
+		if err := write(file, info); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func write(file string, info *nfpm.Info) error {
+	f, err := os.Create(filepath.Join("dist", file+".msi"))
+	if err != nil {
+		return err
+	}
+	err = msi.Default.Package(info, f)
+	closeErr := f.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	return closeErr
 }

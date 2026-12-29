@@ -12,12 +12,10 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -260,7 +258,9 @@ func (m *MSI) Package(info *nfpm.Info, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	removeInstallFolders(b, info, ids)
+	if err := removeInstallFolders(b, info, upgradeCode, ids); err != nil {
+		return err
+	}
 
 	if err := addShortcuts(b, info, placed, ids); err != nil {
 		return err
@@ -373,35 +373,6 @@ func declareInstallFolder(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) (
 	}
 	parent.Subdirectory(installFolder, leaf)
 	return created, nil
-}
-
-// removeInstallFolders removes the folders of a nested per-user install path on
-// uninstall, if they are empty. Windows Installer otherwise leaves the ones that
-// existed before the install, as in a roaming profile (ICE64). A parent is only
-// empty once its children are gone, so the deepest folders go first.
-func removeInstallFolders(b msi.PackageBuilder, info *nfpm.Info, ids *idTable) {
-	installDepth := len(installDirSegments(info))
-	if !info.MSI.PerUser || installDepth == 1 {
-		return
-	}
-	depths := map[string]int{installFolder: installDepth}
-	for dir, id := range ids.dirs {
-		root, rel, _ := strings.Cut(dir, "/")
-		depth := strings.Count(rel, "/") + 1
-		switch root {
-		case strings.ToLower(perUserProgramsFolder):
-			depths[id] = depth
-		case strings.ToLower(installFolder):
-			depths[id] = installDepth + depth
-		}
-	}
-	folders := slices.SortedFunc(maps.Keys(depths), func(a, b string) int {
-		return cmp.Or(cmp.Compare(depths[b], depths[a]), cmp.Compare(a, b))
-	})
-	component := b.Directory(installFolder).Component("NfpmInstallLocation")
-	for _, id := range folders {
-		component.WithRemoveFolder(id)
-	}
 }
 
 // installDirSegments splits msi.install_dir into its folder names. Both `\`
