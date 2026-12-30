@@ -349,6 +349,23 @@ func TestCollision(t *testing.T) {
 		)
 		require.ErrorIs(t, err, files.ErrContentCollision)
 	})
+
+	t.Run("collision between root directory and symlink", func(t *testing.T) {
+		configuredFiles := []*files.Content{
+			{
+				Destination: "/",
+				Type:        files.TypeDir,
+			},
+			{
+				Source:      "example",
+				Destination: "/",
+				Type:        files.TypeSymlink,
+			},
+		}
+
+		_, err := files.PrepareForPackager(configuredFiles, 0, "", true, mtime)
+		require.ErrorIs(t, err, files.ErrContentCollision)
+	})
 }
 
 func TestDisableGlobbing(t *testing.T) {
@@ -1201,6 +1218,21 @@ func TestAsExplicitRelativePath(t *testing.T) {
 
 	for input, expected := range testCases {
 		assert.Equal(t, expected, files.AsExplicitRelativePath(input))
+	}
+}
+
+func TestNormalizeAbsoluteDirPath(t *testing.T) {
+	testCases := map[string]string{
+		"":          "/",
+		"/":         "/",
+		"///":       "/",
+		"/etc/foo":  "/etc/foo/",
+		"/etc/foo/": "/etc/foo/",
+		"etc/foo":   "/etc/foo/",
+	}
+
+	for input, expected := range testCases {
+		assert.Equal(t, expected, files.NormalizeAbsoluteDirPath(input), "input %q", input)
 	}
 }
 

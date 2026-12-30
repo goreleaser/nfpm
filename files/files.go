@@ -652,7 +652,12 @@ func NormalizeAbsoluteFilePath(src string) string {
 	return ToNixPath(filepath.Join("/", src))
 }
 
-// normalizeFirPath is linke NormalizeAbsoluteFilePath with a trailing slash.
+// NormalizeAbsoluteDirPath is like NormalizeAbsoluteFilePath with a trailing
+// slash. The root directory is returned as a single slash.
 func NormalizeAbsoluteDirPath(path string) string {
-	return NormalizeAbsoluteFilePath(strings.TrimRight(path, "/")) + "/"
+	normalized := NormalizeAbsoluteFilePath(strings.TrimRight(path, "/"))
+	if normalized == "/" {
+		return normalized
+	}
+	return normalized + "/"
 }
