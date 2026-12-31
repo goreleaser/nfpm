@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/goreleaser/nfpm/v2"
@@ -49,9 +50,8 @@ func installStateKey(info *nfpm.Info, upgradeCode string) string {
 // empty once its children are gone, so the deepest folders go first.
 //
 // Redirecting INSTALLFOLDER moves the folders below it, but its parents keep
-// their default paths, which the install then does not use. The parents belong
-// to a component of their own, installed only if INSTALLFOLDER is below them.
-// The saved INSTALLFOLDER is set on upgrades too, so its path has to be compared.
+// their default paths. The install may still be below some of them, so each
+// parent belongs to a component of its own.
 func removeInstallFolders(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids *idTable) error {
 	segments := installDirSegments(info)
 	if !info.MSI.PerUser || len(segments) == 1 {
@@ -60,38 +60,53 @@ func removeInstallFolders(b msi.PackageBuilder, info *nfpm.Info, upgradeCode str
 	dirs := slices.SortedFunc(maps.Keys(ids.dirs), func(a, b string) int {
 		return cmp.Or(cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/")), cmp.Compare(a, b))
 	})
-	below := func(root string) []string {
-		var found []string
-		for _, dir := range dirs {
-			if strings.HasPrefix(dir, strings.ToLower(root)+"/") {
-				found = append(found, ids.dirs[dir])
-			}
-		}
-		return append(found, root)
-	}
-
 	location := b.Directory(installFolder).Component("NfpmInstallLocation")
-	for _, id := range below(installFolder) {
-		location.WithRemoveFolder(id)
+	for _, dir := range dirs {
+		if strings.HasPrefix(dir, strings.ToLower(installFolder)+"/") {
+			location.WithRemoveFolder(ids.dirs[dir])
+		}
+	}
+	location.WithRemoveFolder(installFolder)
+
+	for depth := len(segments) - 1; depth >= 0; depth-- {
+		if err := removeInstallParent(b, info, upgradeCode, ids, segments[:depth]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeInstallParent removes the default parent folder that segments lead to
+// below "%LOCALAPPDATA%\Programs", or Programs itself without any. Its component
+// is only installed if INSTALLFOLDER is below that folder. Upgrades set the saved
+// INSTALLFOLDER, so its path has to be compared.
+func removeInstallParent(b msi.PackageBuilder, info *nfpm.Info, upgradeCode string, ids *idTable, segments []string) error {
+	directory, path := perUserProgramsFolder, `[LocalAppDataFolder]Programs\`
+	if len(segments) > 0 {
+		id, err := ids.dirID(directory + "/" + strings.Join(segments, "/"))
+		if err != nil {
+			return err
+		}
+		directory = id
+		path += escapeFormatted(strings.Join(segments, `\`)) + `\`
 	}
 
-	const defaultParent = "NfpmInstallParent"
-	parentIDs := below(perUserProgramsFolder)
-	parents := b.Directory(parentIDs[0]).Component("NfpmInstallParents").
-		WithGUID(deriveGUID(identitySeed("install-parents", upgradeCode, info.Arch))).
+	depth := strconv.Itoa(len(segments))
+	// Names both the component and the property holding the folder's path.
+	name := "NfpmInstallParent" + depth
+	parent := b.Directory(directory).Component(name).
+		WithGUID(deriveGUID(identitySeed("install-parent", upgradeCode, info.Arch, depth))).
 		WithAttributes(msidbComponentAttributesRegistryKeyPath).
-		AssociateToFeature(mainFeature)
-	parents.RegistryKey(msi.RegistryRootHKCU, installStateKey(info, upgradeCode)).
-		Value("InstallParents", "1").AsKeyPath()
-	for _, id := range parentIDs {
-		parents.WithRemoveFolder(id)
-	}
-	set := b.CustomAction("NfpmSetInstallParent").SetProperty(defaultParent,
-		`[LocalAppDataFolder]Programs\`+escapeFormatted(strings.Join(segments[:len(segments)-1], `\`))+`\`)
+		AssociateToFeature(mainFeature).
+		WithRemoveFolder(directory)
+	parent.RegistryKey(msi.RegistryRootHKCU, installStateKey(info, upgradeCode)).
+		Value("InstallParent"+depth, "1").AsKeyPath()
+
+	set := b.CustomAction("NfpmSetInstallParent"+depth).SetProperty(name, path)
 	for _, sequence := range []msi.SequenceTable{msi.InstallUISequence, msi.InstallExecuteSequence} {
 		set.ScheduleBefore(sequence, "CostInitialize", "")
 	}
-	return msi.SetComponentCondition(parents, "NOT INSTALLFOLDER OR INSTALLFOLDER ~<< "+defaultParent)
+	return msi.SetComponentCondition(parent, "NOT INSTALLFOLDER OR INSTALLFOLDER ~<< "+name)
 }
 
 // escapeFormatted keeps the square brackets of a name literal in Formatted text,

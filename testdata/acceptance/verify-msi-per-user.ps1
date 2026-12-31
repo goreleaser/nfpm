@@ -35,7 +35,7 @@ try {
     if ($process.ExitCode -ne 0) { throw "Standard-user verification failed: $($process.ExitCode)" }
     $proof = Get-Content (Join-Path $fixture 'user-proof.log') -Raw
     if (($proof | Select-String 'STANDARD_USER_UNICODE_INSTALL_REMOVE_OK' -AllMatches).Matches.Count -ne 3) { throw 'Expected three standard-user Unicode cases' }
-    if (($proof | Select-String 'NESTED_INSTALL_FOLDER_CLEANUP_OK' -AllMatches).Matches.Count -ne 4) { throw 'Expected four nested install folder cases' }
+    if (($proof | Select-String 'NESTED_INSTALL_FOLDER_CLEANUP_OK' -AllMatches).Matches.Count -ne 8) { throw 'Expected eight nested install folder cases' }
     Write-Host $proof
 } finally {
     if (Test-Path $fixture) { Copy-Item "$fixture\*.log" './dist/' -ErrorAction Continue }
