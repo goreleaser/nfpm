@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -544,11 +545,11 @@ func TestAPKConventionalFileName(t *testing.T) {
 		},
 		{
 			Arch: "386", Version: "1.2.3", Meta: "git",
-			Expect: "default_1.2.3-git_x86.apk",
+			Expect: "default_1.2.3_git_x86.apk",
 		},
 		{
 			Arch: "386", Version: "1.2.3", Meta: "1", Release: "10",
-			Expect: "default_1.2.3-r10-p1_x86.apk",
+			Expect: "default_1.2.3_p1-r10_x86.apk",
 		},
 		{
 			Arch: "386", Version: "1.2.3", Prerelease: "git", Release: "1",
@@ -564,7 +565,7 @@ func TestAPKConventionalFileName(t *testing.T) {
 		},
 		{
 			Arch: "amd64", Version: "1.2.3a", Prerelease: "alpha1", Release: "47", Meta: "git-aaaccc",
-			Expect: "default_1.2.3a_alpha1-r47-git-aaaccc_x86_64.apk",
+			Expect: "default_1.2.3a_alpha1_git-aaaccc-r47_x86_64.apk",
 		},
 	}
 
@@ -578,6 +579,25 @@ func TestAPKConventionalFileName(t *testing.T) {
 			Prerelease:      testCase.Prerelease,
 		}
 		require.Equal(t, testCase.Expect, Default.ConventionalFileName(info))
+	}
+}
+
+func TestPkgverIsValidAPKVersion(t *testing.T) {
+	// Version grammar accepted by apk-tools (src/version.c): a hyphen may
+	// only start the trailing "-r<number>" release.
+	valid := regexp.MustCompile(`^[0-9]+(\.[0-9]+)*[a-z]?(_(alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(~[0-9a-f]+)?(-r[0-9]+)?$`)
+	for _, tc := range []struct {
+		info   nfpm.Info
+		expect string
+	}{
+		{nfpm.Info{Version: "1.2.3", VersionMetadata: "1", Release: "10"}, "1.2.3_p1-r10"},
+		{nfpm.Info{Version: "1.2.3", VersionMetadata: "git"}, "1.2.3_git"},
+		{nfpm.Info{Version: "1.2.3", VersionMetadata: "git20240101", Release: "2"}, "1.2.3_git20240101-r2"},
+		{nfpm.Info{Version: "1.2.3", Prerelease: "beta1", VersionMetadata: "p2", Release: "1"}, "1.2.3_beta1_p2-r1"},
+	} {
+		got := pkgver(&tc.info)
+		require.Equal(t, tc.expect, got)
+		require.Regexp(t, valid, got)
 	}
 }
 
