@@ -294,7 +294,7 @@ func populateControlTar(info *nfpm.Info, out *tar.Writer, instSize int64) error 
 
 	cd := controlData{
 		Info:          info,
-		InstalledSize: instSize / 1024,
+		InstalledSize: (instSize + 1023) / 1024, // KiB, rounded up as Debian policy requires
 	}
 
 	if err := renderControl(&body, cd); err != nil {

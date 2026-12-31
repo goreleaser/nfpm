@@ -1037,3 +1037,29 @@ func Test_stripDisallowedFields(t *testing.T) {
 		})
 	}
 }
+
+func TestControlInstalledSizeRoundsUp(t *testing.T) {
+	info := exampleInfo()
+	require.NoError(t, nfpm.PrepareForPackager(info, packagerName))
+	for instSize, want := range map[int64]string{1: "1", 1024: "1", 1025: "2"} {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		require.NoError(t, populateControlTar(info, tw, instSize))
+		require.NoError(t, tw.Close())
+
+		var control []byte
+		tr := tar.NewReader(&buf)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+			if path.Base(hdr.Name) == "control" {
+				control, err = io.ReadAll(tr)
+				require.NoError(t, err)
+			}
+		}
+		require.Contains(t, string(control), "\nInstalled-Size: "+want+"\n", "installed size %d bytes", instSize)
+	}
+}
