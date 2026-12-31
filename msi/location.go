@@ -109,8 +109,8 @@ func removeInstallParent(b msi.PackageBuilder, info *nfpm.Info, upgradeCode stri
 	return msi.SetComponentCondition(parent, "NOT INSTALLFOLDER OR INSTALLFOLDER ~<< "+name)
 }
 
-// escapeFormatted keeps the square brackets of a name literal in Formatted text,
-// where they otherwise refer to a property.
+// escapeFormatted keeps the brackets and braces of a name literal in Formatted
+// text, where they otherwise mark a property and text that depends on one.
 func escapeFormatted(s string) string {
-	return strings.NewReplacer("[", `[\[]`, "]", `[\]]`).Replace(s)
+	return strings.NewReplacer("[", `[\[]`, "]", `[\]]`, "{", `[\{]`, "}", `[\}]`).Replace(s)
 }

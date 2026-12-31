@@ -617,14 +617,14 @@ func TestInstallFolder(t *testing.T) {
 		}
 	})
 
-	t.Run("nested per user parent with brackets", func(t *testing.T) {
+	t.Run("nested per user parent with brackets and braces", func(t *testing.T) {
 		info := exampleInfo()
 		info.MSI.PerUser = true
-		info.MSI.InstallDir = `My [Company]\My Application`
+		info.MSI.InstallDir = `My {[Company]}\My Application`
 		info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
 		ca := rowWhere(t, tableRows(t, buildDB(t, info), "CustomAction"), "Source", "NfpmInstallParent1")
-		require.Equal(t, `[LocalAppDataFolder]Programs\My [\[]Company[\]]\`, ca["Target"],
-			"brackets in a folder name are not a property reference")
+		require.Equal(t, `[LocalAppDataFolder]Programs\My [\{][\[]Company[\]][\}]\`, ca["Target"],
+			"a folder name holds no property reference or conditional text")
 	})
 
 	for _, tc := range []struct {
@@ -723,6 +723,7 @@ func TestInstallFolder(t *testing.T) {
 	for _, tc := range []struct{ name, installDir, dest string }{
 		{"explicit subtree folds to a different byte length", "\u017fuite", "/Program Files/Suite/shared.conf"},
 		{"nested explicit subtree folds to a different byte length", "Company/\u017fuite", "/Program Files/Company/Suite/shared.conf"},
+		{"explicit subtree only matches by case folding", "Kit", "/Program Files/\u212Ait/shared.conf"},
 		{"explicit subtree only matches in uppercase", "Ix", "/Program Files/\u0131x/shared.conf"},
 		{"nested explicit subtree only matches in uppercase", "Company/Ix", "/Program Files/Company/\u0131x/shared.conf"},
 		{"nested explicit subtree parent only matches in uppercase", "Ix/Product", "/Program Files/\u0131x/Product/shared.conf"},
@@ -807,6 +808,38 @@ func TestInstallDirInvalid(t *testing.T) {
 			info.MSI.InstallDir = dir
 			err := msi.Default.Package(info, io.Discard)
 			require.ErrorContains(t, err, "msi.install_dir")
+		})
+	}
+}
+
+// TestInstallDirEscapeWarning covers paths in double-quoted YAML, which reads
+// `\P`, `\N`, `\L` and `\_` as characters that Windows allows in a folder name.
+func TestInstallDirEscapeWarning(t *testing.T) {
+	for _, tc := range []struct {
+		dir  string
+		warn bool
+	}{
+		{"Company\u2029roduct", true},
+		{"Company\u0085ame", true},
+		{"Company\u2028auncher", true},
+		{"Company\u00a0App", true},
+		{"Company\\Sub\u2029roduct", true},
+		{`Company\Product`, false},
+		{"My Application", false},
+		{"\u30a2\u30d7\u30ea\u3000App", false},
+	} {
+		t.Run(fmt.Sprintf("%+q", tc.dir), func(t *testing.T) {
+			logs := captureLogs(t)
+			info := exampleInfo()
+			info.MSI.InstallDir = tc.dir
+			info.Contents = []*files.Content{{Source: "../testdata/fake", Destination: "/app.exe"}}
+			row := rowWhere(t, tableRows(t, buildDB(t, info), "Directory"), "Directory", "INSTALLFOLDER")
+			require.Equal(t, tc.dir[strings.LastIndex(tc.dir, `\`)+1:], longName(row["DefaultDir"]))
+			if tc.warn {
+				require.Contains(t, logs.String(), "use single quotes")
+			} else {
+				require.Empty(t, logs.String())
+			}
 		})
 	}
 }
@@ -1728,7 +1761,7 @@ func TestResolvedDestinationCollisions(t *testing.T) {
 		{name: "distinct 32 and 64 bit roots", first: "/app.exe", second: "/Program Files (x86)/TestApp/app.exe", allowed: true},
 		{name: "distinct install folders", installDir: "Other", first: "/app.exe", second: "/Program Files/TestApp/app.exe", allowed: true},
 		{name: "nested install folder", installDir: `Co\Custom Folder`, first: "/sub/app.exe", second: "/Program Files/co/custom folder/sub/app.exe"},
-		{name: "nested per-user folder", perUser: true, installDir: "Co/App", first: "/app.exe", second: "/AppData/Local/Programs/Co/App/app.exe"},
+		{name: "nested per-user folder", perUser: true, installDir: `Co\App`, first: "/app.exe", second: "/AppData/Local/Programs/Co/App/app.exe"},
 		{name: "nested install folder parent", installDir: `Co\App`, first: "/app.exe", second: "/Program Files/Co/app.exe", allowed: true},
 		{name: "nested install folder parent spelled two ways", installDir: "\u017fuite/App", first: "/Program Files/Suite/app.exe", second: "/Program Files/\u017fuite/app.exe"},
 	} {

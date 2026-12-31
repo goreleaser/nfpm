@@ -836,12 +836,17 @@ msi:
   # Program Files (the 64-bit one for 64-bit packages) for per-machine
   # installs and under %LOCALAPPDATA%\Programs for per-user installs; users
   # can redirect it with `msiexec INSTALLFOLDER=...`.
-  # A relative path such as `My Company\My Application` (`\` or `/`) nests
+  # A relative path such as `My Company/My Application` (`/` or `\`) nests
   # the install folder, for example `C:\Program Files\My Company\My Application`.
-  # The chosen target is saved under a package-owned registry key and recovered
-  # before costing during upgrades/maintenance/uninstall. An explicit new
-  # INSTALLFOLDER wins. Older packages without this state need the original
-  # override supplied once when upgrading to this behavior.
+  # Write a path with `\` in single quotes: in double quotes, YAML reads `\P` and
+  # others as escapes for invisible characters.
+  # The target, chosen or default, is saved under a package-owned registry key
+  # and recovered before costing during upgrades/maintenance/uninstall, so a new
+  # install_dir does not move existing installs. An explicit new INSTALLFOLDER
+  # wins. Older packages without this state need the original override supplied
+  # once when upgrading to this behavior. So do packages that used explicit
+  # `/Program Files/...` destinations which are now below install_dir: the
+  # upgrade otherwise moves those files to the saved folder.
   install_dir: "My Application"
 
   # Install for the current user only, without elevation (defaults to false: a

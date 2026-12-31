@@ -6,6 +6,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -107,6 +108,16 @@ func validateInstallDir(info *nfpm.Info) error {
 		return fmt.Errorf(
 			"package msi.product_name %q contains a path separator, so it cannot be the default install folder name; set msi.install_dir",
 			info.MSI.ProductName)
+	}
+	// Windows allows these characters, so existing packages keep building, but
+	// they are far more likely to be the YAML escapes \N, \_, \L and \P.
+	if strings.ContainsFunc(info.MSI.InstallDir, func(r rune) bool {
+		return unicode.IsControl(r) || strings.ContainsRune("\u00a0\u2028\u2029", r)
+	}) {
+		log.Printf(
+			"warning: msi: install folder %q contains an invisible character; double-quoted YAML reads a backslash as an escape, "+
+				"so use single quotes or / for a path",
+			info.MSI.InstallDir)
 	}
 	separator := strings.IndexAny(info.MSI.InstallDir, `\/`)
 	if separator < 0 {
