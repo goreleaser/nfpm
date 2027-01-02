@@ -16,6 +16,8 @@ func TestValidateVersion(t *testing.T) {
 		"1.0.0+meta",
 		"1.0.0~rc1+meta-2",
 		"1.0.0-1-2",
+		"1:1.0:2",
+		"2147483647:1.0.0",
 		"2",
 	} {
 		t.Run("valid "+version, func(t *testing.T) {
@@ -33,6 +35,8 @@ func TestValidateVersion(t *testing.T) {
 		":1.0.0",
 		"x:1.0.0",
 		"1.0.0-1 beta",
+		"2147483648:1.0.0",
+		"99999999999999999999:1.0.0",
 	} {
 		t.Run("invalid "+version, func(t *testing.T) {
 			require.Error(t, validateVersion(version))
