@@ -2,6 +2,8 @@ package deb
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -43,11 +45,19 @@ func validateVersion(version string) error {
 	}
 
 	rest := version
+	hasEpoch := false
 	if i := strings.Index(rest, ":"); i >= 0 {
 		epoch := rest[:i]
 		if epoch == "" || strings.IndexFunc(epoch, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			return fmt.Errorf("version %q has an invalid epoch %q", version, epoch)
 		}
+		// dpkg parses the epoch with a signed 32-bit bound and rejects anything
+		// above it with "epoch in version is too big".
+		value, err := strconv.ParseUint(epoch, 10, 32)
+		if err != nil || value > math.MaxInt32 {
+			return fmt.Errorf("version %q has an epoch %q that is too big", version, epoch)
+		}
+		hasEpoch = true
 		rest = rest[i+1:]
 	}
 
@@ -71,8 +81,14 @@ func validateVersion(version string) error {
 	if upstream[0] < '0' || upstream[0] > '9' {
 		return fmt.Errorf("version %q must start with a digit", version)
 	}
+	// colons are only allowed in the upstream version when an epoch is present,
+	// since dpkg then splits on the first one.
+	upstreamChars := ".+-~"
+	if hasEpoch {
+		upstreamChars += ":"
+	}
 	if strings.IndexFunc(upstream, func(r rune) bool {
-		return !isAlnum(r) && !strings.ContainsRune(".+-~", r)
+		return !isAlnum(r) && !strings.ContainsRune(upstreamChars, r)
 	}) >= 0 {
 		return fmt.Errorf("version %q contains characters dpkg does not allow", version)
 	}
