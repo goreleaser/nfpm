@@ -123,6 +123,10 @@ func (d *Deb) Package(info *nfpm.Info, deb io.Writer) (err error) { // nolint: f
 		return err
 	}
 
+	if err := validateVersion(packageVersion(info)); err != nil {
+		return err
+	}
+
 	// Set up some deb specific defaults
 	d.SetPackagerDefaults(info)
 
